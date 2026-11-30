@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Bell, Check, CheckCheck, SlidersHorizontal, ArrowLeft, ChevronRight,
   AtSign, Users2, ClipboardCheck, CalendarCheck2, FileCheck2, Briefcase,
-  CalendarDays, Filter, Inbox, MessageSquare, UserPlus, PenLine, Volume2, Landmark, CalendarHeart,
+  CalendarDays, Filter, Inbox, MessageSquare, UserPlus, PenLine, Volume2, Landmark, CalendarHeart, Reply,
 } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
@@ -42,6 +42,7 @@ const CATEGORY_META: Record<NotificationCategory, { label: string; icon: any; to
   sign:                { label: 'SIGN',              icon: PenLine,        tone: 'purple', bg: '#EDE4FF', fg: '#6F3FF5' },
   account:             { label: 'YOUR ACCOUNT',      icon: Landmark,       tone: 'grey',   bg: '#F1F0EC', fg: '#5A6072' },
   team:                { label: 'TEAM',              icon: CalendarHeart,  tone: 'pink',   bg: '#FCE7F3', fg: '#BE185D' },
+  candidate_reply:     { label: 'REPLY',             icon: Reply,          tone: 'purple', bg: '#EDE4FF', fg: '#6F3FF5' },
 }
 
 function relTime(iso: string): string {
