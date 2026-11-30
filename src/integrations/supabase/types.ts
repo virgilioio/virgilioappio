@@ -1511,6 +1511,65 @@ export type Database = {
           },
         ]
       }
+      candidate_reply_alerts: {
+        Row: {
+          action_url: string
+          attempts: number
+          candidate_id: string
+          claimed_at: string | null
+          created_at: string
+          email_log_id: string
+          error: string | null
+          id: string
+          job_id: string | null
+          send_after: string
+          sent_at: string | null
+          tenant_id: string | null
+          thread_key: string
+          user_id: string
+        }
+        Insert: {
+          action_url: string
+          attempts?: number
+          candidate_id: string
+          claimed_at?: string | null
+          created_at?: string
+          email_log_id: string
+          error?: string | null
+          id?: string
+          job_id?: string | null
+          send_after?: string
+          sent_at?: string | null
+          tenant_id?: string | null
+          thread_key: string
+          user_id: string
+        }
+        Update: {
+          action_url?: string
+          attempts?: number
+          candidate_id?: string
+          claimed_at?: string | null
+          created_at?: string
+          email_log_id?: string
+          error?: string | null
+          id?: string
+          job_id?: string | null
+          send_after?: string
+          sent_at?: string | null
+          tenant_id?: string | null
+          thread_key?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "candidate_reply_alerts_email_log_id_fkey"
+            columns: ["email_log_id"]
+            isOneToOne: false
+            referencedRelation: "email_logs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       candidate_sources: {
         Row: {
           created_at: string
@@ -4676,10 +4735,10 @@ export type Database = {
             | null
           hiring_team: Json | null
           id: string
-          job_code: string
           include_equity: boolean
           include_signing_bonus: boolean
           internal_title: string | null
+          job_code: string
           job_level: string | null
           last_edited_by: string | null
           last_skills_generation: string | null
@@ -4742,10 +4801,10 @@ export type Database = {
             | null
           hiring_team?: Json | null
           id?: string
-          job_code?: string
           include_equity?: boolean
           include_signing_bonus?: boolean
           internal_title?: string | null
+          job_code: string
           job_level?: string | null
           last_edited_by?: string | null
           last_skills_generation?: string | null
@@ -4808,10 +4867,10 @@ export type Database = {
             | null
           hiring_team?: Json | null
           id?: string
-          job_code?: string
           include_equity?: boolean
           include_signing_bonus?: boolean
           internal_title?: string | null
+          job_code?: string
           job_level?: string | null
           last_edited_by?: string | null
           last_skills_generation?: string | null
@@ -4959,6 +5018,9 @@ export type Database = {
           application_batch_email: boolean
           application_batch_in_app: boolean
           application_batch_push: boolean
+          candidate_reply_email: boolean
+          candidate_reply_in_app: boolean
+          candidate_reply_push: boolean
           daily_digest_email: boolean
           daily_digest_in_app: boolean
           daily_digest_push: boolean
@@ -4989,6 +5051,9 @@ export type Database = {
           application_batch_email?: boolean
           application_batch_in_app?: boolean
           application_batch_push?: boolean
+          candidate_reply_email?: boolean
+          candidate_reply_in_app?: boolean
+          candidate_reply_push?: boolean
           daily_digest_email?: boolean
           daily_digest_in_app?: boolean
           daily_digest_push?: boolean
@@ -5019,6 +5084,9 @@ export type Database = {
           application_batch_email?: boolean
           application_batch_in_app?: boolean
           application_batch_push?: boolean
+          candidate_reply_email?: boolean
+          candidate_reply_in_app?: boolean
+          candidate_reply_push?: boolean
           daily_digest_email?: boolean
           daily_digest_in_app?: boolean
           daily_digest_push?: boolean
@@ -7022,6 +7090,56 @@ export type Database = {
           },
         ]
       }
+      os_person_details: {
+        Row: {
+          birth_date: string | null
+          city: string | null
+          country_code: string | null
+          created_at: string
+          personal_email: string | null
+          personal_phone: string | null
+          region: string | null
+          tenant_id: string
+          updated_at: string
+          updated_by: string | null
+          user_id: string
+        }
+        Insert: {
+          birth_date?: string | null
+          city?: string | null
+          country_code?: string | null
+          created_at?: string
+          personal_email?: string | null
+          personal_phone?: string | null
+          region?: string | null
+          tenant_id: string
+          updated_at?: string
+          updated_by?: string | null
+          user_id: string
+        }
+        Update: {
+          birth_date?: string | null
+          city?: string | null
+          country_code?: string | null
+          created_at?: string
+          personal_email?: string | null
+          personal_phone?: string | null
+          region?: string | null
+          tenant_id?: string
+          updated_at?: string
+          updated_by?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "os_person_details_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       os_person_documents: {
         Row: {
           created_at: string
@@ -7071,51 +7189,9 @@ export type Database = {
           uploaded_by?: string | null
           user_id?: string
         }
-        Relationships: []
-      }
-      os_person_details: {
-        Row: {
-          birth_date: string | null
-          city: string | null
-          country_code: string | null
-          created_at: string
-          personal_email: string | null
-          personal_phone: string | null
-          region: string | null
-          tenant_id: string
-          updated_at: string
-          updated_by: string | null
-          user_id: string
-        }
-        Insert: {
-          birth_date?: string | null
-          city?: string | null
-          country_code?: string | null
-          created_at?: string
-          personal_email?: string | null
-          personal_phone?: string | null
-          region?: string | null
-          tenant_id: string
-          updated_at?: string
-          updated_by?: string | null
-          user_id: string
-        }
-        Update: {
-          birth_date?: string | null
-          city?: string | null
-          country_code?: string | null
-          created_at?: string
-          personal_email?: string | null
-          personal_phone?: string | null
-          region?: string | null
-          tenant_id?: string
-          updated_at?: string
-          updated_by?: string | null
-          user_id?: string
-        }
         Relationships: [
           {
-            foreignKeyName: "os_person_details_tenant_id_fkey"
+            foreignKeyName: "os_person_documents_tenant_id_fkey"
             columns: ["tenant_id"]
             isOneToOne: false
             referencedRelation: "tenants"
@@ -11843,6 +11919,34 @@ export type Database = {
           value: string
         }[]
       }
+      candidate_reply_claim: {
+        Args: { _limit?: number }
+        Returns: {
+          action_url: string
+          alert_id: string
+          attachments: Json
+          body_html: string
+          body_text: string
+          candidate_email: string
+          candidate_name: string
+          in_inbox: boolean
+          job_title: string
+          received_at: string
+          subject: string
+          time_zone: string
+          to_email: string
+          to_name: string
+          wants_email: boolean
+        }[]
+      }
+      candidate_reply_finish: {
+        Args: { _error?: string; _id: string; _ok: boolean }
+        Returns: undefined
+      }
+      candidate_reply_recipients: {
+        Args: { _log: Database["public"]["Tables"]["email_logs"]["Row"] }
+        Returns: string[]
+      }
       candidate_search_document: {
         Args: {
           p_bio: string
@@ -12091,6 +12195,8 @@ export type Database = {
         Args: { _from: string; _headers: Json; _subject: string }
         Returns: boolean
       }
+      email_snippet_unescape: { Args: { _s: string }; Returns: string }
+      email_text_unmangle: { Args: { _s: string }; Returns: string }
       emit_notification: {
         Args: {
           _action_url: string
@@ -12112,6 +12218,10 @@ export type Database = {
         Returns: string
       }
       encrypt_refresh_token: { Args: { token: string }; Returns: string }
+      enqueue_job_event: {
+        Args: { p_event: string; p_job: string }
+        Returns: undefined
+      }
       enqueue_opening_event: {
         Args: { _event: string; _opening_id: string }
         Returns: undefined
@@ -12151,16 +12261,6 @@ export type Database = {
         }
         Returns: string
       }
-      fit_job_text: { Args: { t: string }; Returns: string }
-      fit_queue_acquire_lease: { Args: { _seconds: number }; Returns: boolean }
-      fit_queue_cancel_job_rescore: {
-        Args: { p_job_id: string }
-        Returns: number
-      }
-      fit_queue_job_rescore_pending: {
-        Args: { p_job_id: string }
-        Returns: number
-      }
       fit_job_movements: {
         Args: { p_job_id: string }
         Returns: {
@@ -12170,6 +12270,16 @@ export type Database = {
           previous_score: number
           score: number
         }[]
+      }
+      fit_job_text: { Args: { t: string }; Returns: string }
+      fit_queue_acquire_lease: { Args: { _seconds: number }; Returns: boolean }
+      fit_queue_cancel_job_rescore: {
+        Args: { p_job_id: string }
+        Returns: number
+      }
+      fit_queue_job_rescore_pending: {
+        Args: { p_job_id: string }
+        Returns: number
       }
       fit_queue_job_status: {
         Args: { p_job_id: string }
@@ -12382,10 +12492,16 @@ export type Database = {
         Args: { _tenant_id: string }
         Returns: boolean
       }
+      hire_offer_for: {
+        Args: { p_candidate: string; p_job: string; p_opening: string }
+        Returns: string
+      }
+      hire_salary_sync: { Args: { p_opening: string }; Returns: boolean }
       iban_valid: { Args: { _iban: string }; Returns: boolean }
       identity_email: { Args: { p: string }; Returns: string }
       identity_phone: { Args: { p: string }; Returns: string }
       inbox_access: { Args: never; Returns: boolean }
+      inbox_access_of: { Args: { _uid: string }; Returns: boolean }
       inbox_base: {
         Args: { _uid: string }
         Returns: {
@@ -12485,6 +12601,9 @@ export type Database = {
         Args: { _association_id: string; _detail: string; _rule: string }
         Returns: undefined
       }
+      job_band_period_guess: { Args: { p_job: string }; Returns: string }
+      job_close_reason_label: { Args: { p_reason: string }; Returns: string }
+      job_code_new: { Args: never; Returns: string }
       job_digest_claim: {
         Args: { _limit?: number }
         Returns: {
@@ -12765,15 +12884,18 @@ export type Database = {
       offer_base_salary: { Args: { _fv: Json }; Returns: Json }
       offer_can_send: { Args: { _offer_id: string }; Returns: Json }
       offer_chain_is_approver: { Args: { _chain_id: string }; Returns: boolean }
+      offer_form_base_field: { Args: { p_form: string }; Returns: string }
       offer_form_duplicate: {
         Args: { p_form_id: string; p_name?: string }
         Returns: string
       }
       offer_form_last_section: { Args: { _form_id: string }; Returns: string }
+      offer_letter_base_salary: { Args: { p_offer: string }; Returns: Json }
       offer_letter_is_approver: {
         Args: { _offer_id: string }
         Returns: boolean
       }
+      offer_salary_value: { Args: { p_raw: string }; Returns: Json }
       offer_send_refusal: { Args: { _reason: string }; Returns: string }
       offer_trail_log: {
         Args: {
@@ -12950,7 +13072,12 @@ export type Database = {
       }
       os_holidays_sync: { Args: { _queue?: boolean }; Returns: Json }
       os_invite_request: {
-        Args: { _action: string; _app: string; _tenant_id: string; _user_id: string }
+        Args: {
+          _action: string
+          _app: string
+          _tenant_id: string
+          _user_id: string
+        }
         Returns: Json
       }
       os_is_external: {
@@ -13010,6 +13137,11 @@ export type Database = {
       }
       os_people_bells: { Args: never; Returns: number }
       os_people_dashboard: { Args: { _tenant_id: string }; Returns: Json }
+      os_person_document_can_read: {
+        Args: { p_name: string }
+        Returns: boolean
+      }
+      os_person_document_tenant: { Args: { p_name: string }; Returns: string }
       os_person_performance: {
         Args: {
           _from: string
@@ -13268,6 +13400,10 @@ export type Database = {
       salary_per_month: {
         Args: { p_amount: number; p_currency: string; p_period: string }
         Returns: number
+      }
+      salary_period_guess: {
+        Args: { p_amount: number; p_currency: string; p_tenant: string }
+        Returns: string
       }
       sales_attribution_updated: {
         Args: { _attribution: Json; _deal_id: string; _tenant_id: string }
@@ -13594,6 +13730,10 @@ export type Database = {
         Args: { _envelope_id: string; _removed: boolean }
         Returns: undefined
       }
+      sign_set_require_code: {
+        Args: { _envelope_id: string; _on: boolean }
+        Returns: boolean
+      }
       sign_signer_decline: {
         Args: {
           _ip: unknown
@@ -13602,10 +13742,6 @@ export type Database = {
           _ua: string
         }
         Returns: undefined
-      }
-      sign_set_require_code: {
-        Args: { _envelope_id: string; _on: boolean }
-        Returns: boolean
       }
       sign_signer_submit: {
         Args: {
@@ -14051,6 +14187,7 @@ export type Database = {
         | "sign"
         | "account"
         | "team"
+        | "candidate_reply"
       org_kind_enum: "tenant" | "client" | "department" | "root"
       payment_frequency_enum: "bi_monthly" | "monthly" | "custom"
       payment_period_enum:
@@ -14491,6 +14628,7 @@ export const Constants = {
         "sign",
         "account",
         "team",
+        "candidate_reply",
       ],
       org_kind_enum: ["tenant", "client", "department", "root"],
       payment_frequency_enum: ["bi_monthly", "monthly", "custom"],
