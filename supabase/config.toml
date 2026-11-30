@@ -380,3 +380,6 @@ verify_jwt = false
 [functions.commission-invoice-link]
 # A member (or a People & Access admin) asks for a 5-minute link to their commission invoice in Gio Sales.
 verify_jwt = true
+
+[functions.candidate-reply-notify]
+verify_jwt = false

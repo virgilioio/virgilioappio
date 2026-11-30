@@ -16,6 +16,7 @@ export type NotificationCategory =
   | 'sign'
   | 'account'
   | 'team'
+  | 'candidate_reply'
 
 export interface NotificationRow {
   id: string

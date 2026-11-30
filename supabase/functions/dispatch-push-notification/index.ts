@@ -23,6 +23,7 @@ const PUSH_PREF_COL: Record<string, string> = {
   offer_event: 'offer_event_push',
   posting_status: 'posting_status_push',
   daily_digest: 'daily_digest_push',
+  candidate_reply: 'candidate_reply_push',
 }
 
 Deno.serve(async (req) => {
