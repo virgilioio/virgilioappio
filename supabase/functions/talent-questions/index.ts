@@ -1,9 +1,17 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { talentQuestions, type FieldOption, type PostingFieldRow } from '../_shared/talentQuestions.ts'
+
+// Talent Apply's screening questions for one post: the same questions the
+// careers form asks (every row of the post, any source, or the questions kept in
+// the post itself), uploads left out. Rules in _shared/talentQuestions.ts.
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -11,109 +19,55 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const url = new URL(req.url)
-    const postingId = url.searchParams.get('posting_id')
-
-    if (!postingId) {
-      return new Response(JSON.stringify({ error: 'Missing posting_id parameter' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
+    const postingId = new URL(req.url).searchParams.get('posting_id')
+    if (!postingId) return json(400, { error: 'Missing posting_id parameter' })
 
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
-    // Fetch posting
     const { data: posting, error: postingError } = await supabase
       .from('job_postings')
-      .select('id, job_id')
+      .select('id, details')
       .eq('id', postingId)
-      .single()
+      .maybeSingle()
+    if (postingError || !posting) return json(404, { error: 'Invalid posting_id' })
 
-    if (postingError || !posting) {
-      return new Response(JSON.stringify({ error: 'Invalid posting_id' }), {
-        status: 404,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
-    }
-
-    // Fetch custom application fields for this posting
-    const { data: fields, error: fieldsError } = await supabase
+    const { data: rows, error: rowsError } = await supabase
       .from('job_posting_application_fields')
-      .select(`
-        id,
-        field_name,
-        field_label,
-        field_type,
-        is_required,
-        display_order,
-        application_fields!inner (
-          id,
-          field_name,
-          field_label,
-          field_type,
-          is_required
-        )
-      `)
+      .select('id, field_label, field_type, is_required, field_config')
       .eq('posting_id', postingId)
-      .eq('source', 'library')
       .order('display_order', { ascending: true })
-
-    if (fieldsError) {
-      console.error('Error fetching fields:', fieldsError)
-      return new Response(JSON.stringify([]), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
+    if (rowsError) {
+      console.error('[talent-questions] could not read the questions:', rowsError.message)
+      return json(500, { error: 'Failed to read questions' })
     }
 
-    // Map to Talent.com question format. Upload questions (audio, video,
-    // file) can't be answered on Talent.com, so they aren't sent.
-    const questions = (fields || []).filter((field: any) => {
-      const t = field.field_type || field.application_fields?.field_type
-      return t !== 'audio' && t !== 'video' && t !== 'file'
-    }).map((field: any) => {
-      const af = field.application_fields || {}
-      const fieldType = field.field_type || af.field_type
-
-      return {
-        id: field.id,
-        type: mapFieldTypeToTalentType(fieldType),
-        question: field.field_label || af.field_label,
-        required: field.is_required ?? false,
-        ...(fieldType === 'textarea' && { limit: 500 })
+    const fields = (rows ?? []) as PostingFieldRow[]
+    const choiceIds = fields
+      .filter((f) => f.field_type === 'select' || f.field_type === 'checkbox_group')
+      .map((f) => f.id)
+    const optionsByField: Record<string, FieldOption[]> = {}
+    if (choiceIds.length) {
+      const { data: opts, error: optsError } = await supabase
+        .from('posting_field_select_options')
+        .select('posting_field_id, option_label, option_value')
+        .in('posting_field_id', choiceIds)
+        .order('display_order', { ascending: true })
+      if (optsError) {
+        console.error('[talent-questions] could not read the choices:', optsError.message)
+        return json(500, { error: 'Failed to read questions' })
       }
-    })
+      for (const o of (opts ?? []) as { posting_field_id: string; option_label: string; option_value: string }[]) {
+        ;(optionsByField[o.posting_field_id] ??= []).push({ value: o.option_value, label: o.option_label })
+      }
+    }
 
-    return new Response(JSON.stringify(questions), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-    })
-
+    const details = (posting as { details?: Record<string, unknown> | null }).details ?? {}
+    return json(200, talentQuestions(fields, optionsByField, details.application_fields))
   } catch (error) {
-    console.error('Error generating questions:', error)
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-    })
+    console.error('[talent-questions] failed:', (error as Error).message)
+    return json(500, { error: 'Failed to read questions' })
   }
 })
-
-function mapFieldTypeToTalentType(virgilioType: string): string {
-  const typeMap: Record<string, string> = {
-    'text': 'text',
-    'textarea': 'textarea',
-    'email': 'email',
-    'phone': 'phone',
-    'url': 'url',
-    'date': 'date',
-    'number': 'number',
-    'select': 'select',
-    'multi_select': 'multiselect',
-    'yes_no': 'select',
-    'checkbox': 'checkbox',
-    'radio': 'radio'
-  }
-  return typeMap[virgilioType] || 'text'
-}
