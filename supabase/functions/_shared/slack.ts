@@ -322,6 +322,19 @@ export function openLink(ctx: MessageContext, audience: Audience = 'everyone'): 
   return { url: APP_URL, label: 'Open Gio' }
 }
 
+/**
+ * Where the candidate's name in a message goes (2026-12-01): in an offer's
+ * message, where the offer is (an approval request at the approval, as
+ * "Review the offer" does), since the name is what people tap; else the profile.
+ */
+export function candidateNameUrl(ctx: MessageContext): string | null {
+  if (ctx.event?.startsWith('offer.')) {
+    const offer = messageLinks(ctx).offer_link
+    if (offer && ctx.candidate?.id) return offer.url
+  }
+  return candidateUrl(ctx)
+}
+
 /** A link as Slack writes it. */
 function slackLink(l: Link | null): string | null {
   return l ? `<${l.url}|${esc(l.label)}>` : null
@@ -337,7 +350,7 @@ function people(list: Person[] | undefined, mention: MentionOf): string | null {
 
 /** Values for every {detail}, already escaped / formatted for Slack. */
 export function detailValues(ctx: MessageContext, mention: MentionOf): Record<string, string | null> {
-  const cUrl = candidateUrl(ctx)
+  const cUrl = candidateNameUrl(ctx)
   const jUrl = jobUrl(ctx)
   const when = ctx.interview_start ? Math.floor(new Date(ctx.interview_start).getTime() / 1000) : null
   return {

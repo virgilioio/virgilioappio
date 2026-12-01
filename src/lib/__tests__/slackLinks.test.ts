@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { messageLinks, openLink } from '../../../supabase/functions/_shared/slack'
+import { candidateNameUrl, detailValues, messageLinks, openLink } from '../../../supabase/functions/_shared/slack'
 import { LINK_DETAILS, SLACK_DETAILS, SLACK_EVENTS, linkLabel, openLabel } from '../slack'
 
 // The builder's preview and "{" menu must say what Slack will say.
@@ -24,4 +24,21 @@ describe('Slack links: the builder and the server agree', () => {
       if (dm !== 'everyone' && !def.dmOnly) expect(openLink(ctxFor(def.key), 'everyone')?.label ?? null).toBe(openLabel(def.key, false)?.label ?? null)
     })
   }
+})
+
+describe("The candidate's name in a message (2026-12-01)", () => {
+  const base = { candidate: { id: 'c1', name: 'Priya Raman' }, job: { id: 'j1', title: 'AE' } }
+  it('opens the approval in an approval request, as Review the offer does', () => {
+    const ctx = { ...base, event: 'offer.approval_waiting' }
+    expect(candidateNameUrl(ctx)).toMatch(/\/jobs\/j1\/candidates\/c1\?focus=approval$/)
+    expect(candidateNameUrl(ctx)).toBe(openLink(ctx)?.url)
+    expect(detailValues(ctx, () => null).candidate).toContain('?focus=approval|Priya Raman>')
+  })
+  it('opens the Offer tab in other offer messages', () => {
+    expect(candidateNameUrl({ ...base, event: 'offer.signed' })).toMatch(/\?tab=offer$/)
+  })
+  it('opens the profile everywhere else', () => {
+    expect(candidateNameUrl({ ...base, event: 'candidate.stage_changed' })).toMatch(/\/jobs\/j1\/candidates\/c1$/)
+    expect(candidateNameUrl({ candidate: { id: 'c1', name: 'P' }, job: null, event: 'offer.signed' })).toMatch(/\/candidates\/c1$/)
+  })
 })
