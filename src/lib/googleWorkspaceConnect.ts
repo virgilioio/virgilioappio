@@ -93,6 +93,8 @@ export async function startGoogleWorkspaceConnect(queryClient: QueryClient): Pro
         .from('booking_configurations')
         .select('id, is_active')
         .eq('user_id', userId)
+        .order('created_at', { ascending: true })
+        .limit(1)
         .maybeSingle()
       if (bookingConfig && !bookingConfig.is_active) {
         await supabase.from('booking_configurations').update({ is_active: true }).eq('id', bookingConfig.id)

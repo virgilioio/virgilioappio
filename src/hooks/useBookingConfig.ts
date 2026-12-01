@@ -111,19 +111,22 @@ export function useBookingConfig() {
   const { isExternal } = usePermissions();
   const queryClient = useQueryClient();
 
-  const { data: config, isLoading, error } = useQuery({
+  const { data: config, isLoading, error, isSuccess, refetch } = useQuery({
     queryKey: ['booking-config', user?.id],
     queryFn: async () => {
+      // One booking link per person (2026-12-01). Read the first one rather than
+      // "exactly one": with two, maybeSingle() errored, the error was taken to
+      // mean "none", and every visit made another (one person reached 24).
+      // A failed read is an error, never "none", so nothing is created by mistake.
       const { data, error } = await supabase
         .from('booking_configurations')
         .select('*')
         .eq('user_id', user?.id)
-        .maybeSingle();
-      
-      if (error && error.code !== 'PGRST116') {
-        throw error;
-      }
-      return data ? (data as unknown as BookingConfig) : null;
+        .order('created_at', { ascending: true })
+        .limit(1);
+
+      if (error) throw error;
+      return data?.[0] ? (data[0] as unknown as BookingConfig) : null;
     },
     enabled: !!user,
     ...cacheTiers.reference,
@@ -159,6 +162,7 @@ export function useBookingConfig() {
       const { data, error } = await supabase
         .from('booking_configurations')
         .update(updates as any)
+        .eq('id', config?.id ?? '')
         .eq('user_id', user?.id)
         .select()
         .single();
@@ -203,11 +207,14 @@ export function useBookingConfig() {
   const needsProfileCompletion = !profile?.first_name || !profile?.last_name;
   const canCreateBookingConfig = !needsProfileCompletion && !!organizationId;
 
-  // Lazy creation effect
+  // Lazy creation: only once a read has come back and found none (2026-12-01).
+  // While the read was still loading this used to fire too, which is how one
+  // person got two links on their first day.
+  const confirmedNone = isSuccess && config === null;
   useQuery({
     queryKey: ['booking-config-lazy-create', user?.id, canCreateBookingConfig],
     queryFn: async () => {
-      if (!config && canCreateBookingConfig && profile && organizationId) {
+      if (confirmedNone && canCreateBookingConfig && profile && organizationId) {
         console.log('[BookingConfig] Auto-creating booking config for existing user');
         createMutation.mutate({
           first_name: profile.first_name!,
@@ -218,7 +225,7 @@ export function useBookingConfig() {
       }
       return null;
     },
-    enabled: !config && canCreateBookingConfig && !createMutation.isPending,
+    enabled: confirmedNone && canCreateBookingConfig && !createMutation.isPending,
   });
 
   const bookingUrl = config 
@@ -229,6 +236,7 @@ export function useBookingConfig() {
     config,
     isLoading,
     error,
+    refetch,
     updateConfig: updateMutation.mutate,
     isUpdating: updateMutation.isPending,
     createConfig: createMutation.mutate,

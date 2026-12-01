@@ -89,11 +89,16 @@ serve(withRequestCors(async (req) => {
 
     log("Creating booking config", { user_id, organization_id });
 
-    const { data: existing } = await supabase
+    // The first one, whether there's one or (from before 2026-12-01) several:
+    // maybeSingle() on several errored, read as "none", and made another.
+    const { data: existingRows, error: existingError } = await supabase
       .from('booking_configurations')
       .select('id, short_code, is_active')
       .eq('user_id', user_id)
-      .maybeSingle();
+      .order('created_at', { ascending: true })
+      .limit(1);
+    if (existingError) throw existingError;
+    const existing = existingRows?.[0] ?? null;
 
     if (existing) {
       log("Booking config already exists", { short_code: existing.short_code });

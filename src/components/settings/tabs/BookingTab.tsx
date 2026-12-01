@@ -82,6 +82,8 @@ export function BookingTab() {
     bookingUrl,
     needsProfileCompletion,
     isCreating,
+    error: configError,
+    refetch: refetchConfig,
   } = useBookingConfig()
   const { identities } = useCalendarIdentities()
   // External users (2026-10-24) only set the hours interviews can be booked with them.
@@ -136,7 +138,24 @@ export function BookingTab() {
     )
   }
 
-  if (!config || !bookingUrl) return null
+  // Never a blank panel (§16, 2026-12-01): a link that couldn't be read says so,
+  // with Retry; one still on its way shows the spinner card above.
+  if (!config || !bookingUrl) {
+    return (
+      <SettingsCard
+        title={isExternal ? 'Your availability' : 'Booking link'}
+        description={isExternal ? EXTERNAL_HINT : 'Your public scheduling page — share it with candidates and clients.'}
+      >
+        {configError ? (
+          <LoadError what={isExternal ? 'your availability' : 'your booking link'} onRetry={() => refetchConfig()} compact />
+        ) : (
+          <div className="flex items-center justify-center py-10">
+            <Loader2 className="w-5 h-5 animate-spin text-[#8B8F9E]" />
+          </div>
+        )}
+      </SettingsCard>
+    )
+  }
 
   const handleCopyMain = async () => {
     await navigator.clipboard.writeText(bookingUrl)
