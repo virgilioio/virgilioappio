@@ -260,32 +260,12 @@ export function useOfferApprovalRequest(offerLetterId?: string, jobId?: string) 
 
   const recallApprovalMutation = useMutation({
     mutationFn: async ({ requestId }: { requestId: string }) => {
-      if (!approvalRequest) throw new Error('No approval request')
-
-      // Set all pending steps to recalled
-      const { error: stepsError } = await supabase
-        .from('offer_approval_request_steps')
-        .update({ status: 'recalled' })
-        .eq('request_id', requestId)
-        .eq('status', 'pending')
-
-      if (stepsError) throw stepsError
-
-      // Set the request to recalled
-      const { error: reqError } = await supabase
-        .from('offer_approval_requests')
-        .update({ status: 'recalled' })
-        .eq('id', requestId)
-
-      if (reqError) throw reqError
-
-      // Revert offer to draft
-      const { error: offerError } = await supabase
-        .from('offer_letters')
-        .update({ status: 'draft' })
-        .eq('id', approvalRequest.offer_letter_id)
-
-      if (offerError) throw offerError
+      // One database step (2026-12-01): the request, every undecided step
+      // (whoever's it is) and the offer back to draft, or nothing. Done step by
+      // step from the browser, the rules let the recruiter change only their own
+      // step and the others' kept waiting on a withdrawn request.
+      const { error } = await supabase.rpc('offer_approval_recall', { _request_id: requestId })
+      if (error) throw error
     },
     onSuccess: () => {
       // Optimistically set cache to recalled to prevent transient stale declined banner
@@ -306,7 +286,7 @@ export function useOfferApprovalRequest(offerLetterId?: string, jobId?: string) 
     },
     onError: (error) => {
       console.error('Recall approval error:', error)
-      toast({ title: 'Error', description: 'Failed to recall approval', variant: 'destructive' })
+      toast({ title: "Couldn't recall the approval", description: decisionMessage(error), variant: 'destructive' })
     },
   })
 

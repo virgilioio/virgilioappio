@@ -12866,6 +12866,7 @@ export type Database = {
         Returns: boolean
       }
       offer_approval_queue_reminders: { Args: never; Returns: number }
+      offer_approval_recall: { Args: { _request_id: string }; Returns: Json }
       offer_approval_remind: { Args: { _request_id: string }; Returns: Json }
       offer_approval_request_offer_team: {
         Args: { _request_id: string }
