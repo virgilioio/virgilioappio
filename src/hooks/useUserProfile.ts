@@ -92,6 +92,20 @@ async function fetchProfile(user: NonNullable<ReturnType<typeof useAuth>['user']
   }
 }
 
+/**
+ * Where a profile photo is kept (2026-12-01): the person's own folder, which is
+ * the only place the storage rules let them write ("<user id>/..."). Until now
+ * photos went to "avatars/<user id>.jpg", which the rules refuse, so nobody could
+ * change their photo. Each upload gets its own name, so the new photo shows at
+ * once instead of the one the browser kept.
+ */
+export function avatarPath(userId: string, file: { name: string; type?: string }, stamp: number): string {
+  const fromType: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
+  const fromName = (file.name.includes('.') ? file.name.split('.').pop() : '')?.toLowerCase().replace(/[^a-z0-9]/g, '') ?? ''
+  const ext = (file.type && fromType[file.type]) || (fromName && fromName.length <= 5 ? fromName : 'jpg')
+  return `${userId}/avatar-${stamp}.${ext}`
+}
+
 export function useUserProfile() {
   const { user, userId } = useAuth()
   const queryClient = useQueryClient()
@@ -150,15 +164,11 @@ export function useUserProfile() {
     if (!user) throw new Error('User not authenticated')
 
     try {
-      const fileExt = file.name.split('.').pop()
-      const fileName = `${user.id}.${fileExt}`
-      const filePath = `avatars/${fileName}`
-
-      console.log('Uploading avatar:', filePath)
+      const filePath = avatarPath(user.id, file, Date.now())
 
       const { error: uploadError } = await supabase.storage
         .from('avatars')
-        .upload(filePath, file, { upsert: true })
+        .upload(filePath, file, { contentType: file.type || undefined, upsert: false })
 
       if (uploadError) {
         console.error('Upload error:', uploadError)
@@ -173,6 +183,18 @@ export function useUserProfile() {
 
       // Update profile with new avatar URL
       await updateProfile({ avatar_url: avatarUrl })
+      // Everywhere the photo shows reads this profile; refresh any other copies.
+      void queryClient.invalidateQueries({ queryKey: ['user-profile'] })
+
+      // The older photos in this person's own folder are no longer used.
+      // Best effort: a photo that stays behind costs nothing.
+      try {
+        const { data: files } = await supabase.storage.from('avatars').list(user.id)
+        const old = (files ?? []).map((f) => `${user.id}/${f.name}`).filter((p) => p !== filePath)
+        if (old.length) await supabase.storage.from('avatars').remove(old)
+      } catch {
+        /* keep the new photo whatever happens here */
+      }
 
       return avatarUrl
     } catch (err) {
