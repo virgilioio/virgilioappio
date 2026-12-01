@@ -2,7 +2,7 @@
 <source>
   <publisher>GoGio</publisher>
   <publisherurl>https://app.gogio.io</publisherurl>
-  <lastbuilddate>2026-11-28T00:18:15.160Z</lastbuilddate>
+  <lastbuilddate>2026-12-01T06:54:26.491Z</lastbuilddate>
   
   <job>
     <referencenumber>aaa342c2-744d-45be-aa00-c7d939eca9c7</referencenumber>
@@ -77,7 +77,7 @@
       <currency>GBP</currency>
       <period>year</period>
       <min>55000</min>
-      <max>85000</max>
+      <max>80000</max>
     </salary>
     
   </job>
