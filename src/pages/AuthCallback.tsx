@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { GoGioLogo } from '@/components/GoGioLogo'
 import { log } from '@/lib/logger'
+import { safeRedirect } from '@/lib/authRedirect'
 import { reconcilePendingInvitation, wasInvitationAccepted } from '@/lib/invitationReconciliation'
 import { useToast } from '@/hooks/use-toast'
 
@@ -55,8 +56,7 @@ export default function AuthCallback() {
           
           // Preserved post-auth destination (e.g. /.lovable/oauth/consent?...)
           const nextParam = new URLSearchParams(window.location.search).get('redirect')
-          const nextDestination =
-            nextParam && nextParam.startsWith('/') ? nextParam : null
+          const nextDestination = safeRedirect(nextParam)
 
           if (wasInvitationAccepted(reconcileResult)) {
             toast({

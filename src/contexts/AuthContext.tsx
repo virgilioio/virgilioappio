@@ -93,6 +93,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     try {
       setIsLoggingOut(true)
+      // Whoever signs in next starts at Home, not on this page (src/lib/authRedirect.ts).
+      const { noteSignedOut } = await import('@/lib/authRedirect')
+      noteSignedOut()
 
       // Wipe persisted react-query cache before we lose identity, so a different
       // user signing in next can't read the previous user's data.

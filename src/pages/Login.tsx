@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, Link, useSearchParams } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,6 +8,7 @@ import { GoogleLogo } from '@/components/icons/GoogleLogo'
 import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabaseClient'
 import { BrandDot } from '@/components/ui/BrandDot'
+import { afterSignIn, clearSignedOut, safeRedirect } from '@/lib/authRedirect'
 
 export default function Login() {
   const { login, isAuthenticated, isLoading } = useAuth()
@@ -19,10 +20,15 @@ export default function Login() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false)
 
-  const redirectTo = searchParams.get('redirect')
+  // Only a Gio page, never another site (safeRedirect).
+  const redirectTo = safeRedirect(searchParams.get('redirect'))
+  // Sign-in has shown: a link opened from here on comes back after the next sign-in.
+  useEffect(() => {
+    clearSignedOut()
+  }, [])
 
   if (isAuthenticated && !isLoading) {
-    const destination = redirectTo && redirectTo.startsWith('/') ? redirectTo : '/dashboard'
+    const destination = afterSignIn(redirectTo)
     return <Navigate to={destination} replace />
   }
 
@@ -35,8 +41,7 @@ export default function Login() {
       if (error) {
         setError(error.message)
       } else {
-        const destination = redirectTo && redirectTo.startsWith('/') ? redirectTo : '/dashboard'
-        navigate(destination)
+        navigate(afterSignIn(redirectTo))
       }
     } catch {
       setError('An unexpected error occurred')
@@ -115,8 +120,7 @@ export default function Login() {
             setError('')
             setIsGoogleSubmitting(true)
             try {
-              const nextParam =
-                redirectTo && redirectTo.startsWith('/') ? redirectTo : null
+              const nextParam = redirectTo
               const callback = nextParam
                 ? `${window.location.origin}/auth/callback?redirect=${encodeURIComponent(nextParam)}`
                 : `${window.location.origin}/auth/callback`

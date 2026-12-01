@@ -129,6 +129,7 @@ if (typeof window !== 'undefined') {
 
 
 import { useInboxAccess } from '@/lib/inbox'
+import { signInPath } from '@/lib/authRedirect'
 /** /me/details was My profile's second page until 2026-10-24: its links (bell, emails) land on /me. */
 function MeDetailsRedirect() {
   const { search } = useLocation()
@@ -370,9 +371,10 @@ function RequireAuth({ children }: { children: JSX.Element }) {
     return null
   }
 
-  // 2. If not authenticated, redirect to auth
+  // 2. If not authenticated, redirect to auth, keeping the page a link asked for
+  //    (2026-12-01; never after logging out).
   if (!isAuthenticated) {
-    return <Navigate to="/auth" replace />
+    return <Navigate to={isLoggingOut ? '/auth' : signInPath(window.location.pathname + window.location.search + window.location.hash)} replace />
   }
 
   // 3. Wait for orgContext (unless platform admin) — splash/blank covers this.
