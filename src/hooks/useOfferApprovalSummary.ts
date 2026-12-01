@@ -20,10 +20,13 @@ export function useOfferApprovalSummary(candidateId?: string, jobId?: string) {
 
   const { isEnabled, steps: configuredSteps, mode, rules, isLoading: chainLoading } =
     useOfferApprovalChain(jobId || '')
-  const { approvalRequest, isLoading: requestLoading } = useOfferApprovalRequest(
+  const { approvalRequest: latestRequest, isLoading: requestLoading } = useOfferApprovalRequest(
     offerLetter?.id,
     jobId
   )
+  // A withdrawn run is over (2026-12-01): until the offer is sent for approval
+  // again the chain reads from the start, never the old run's approvals or turn.
+  const approvalRequest = latestRequest?.status === 'recalled' ? null : latestRequest
 
   const chainConfigured = isEnabled && configuredSteps.length > 0
   const runSteps = approvalRequest?.steps ?? null

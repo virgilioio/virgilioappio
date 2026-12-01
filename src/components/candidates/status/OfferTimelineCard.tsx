@@ -48,7 +48,8 @@ export function OfferTimelineCard({ candidateId, jobId, offeredAt }: OfferTimeli
       icon: FileText,
     });
 
-    const steps = approvalRequest?.steps || [];
+    // A withdrawn run is over: its approvals no longer count (2026-12-01).
+    const steps = approvalRequest?.status === 'recalled' ? [] : approvalRequest?.steps || [];
     const approvedCount = steps.filter((s) => s.status === 'approved').length;
     const total = steps.length;
 

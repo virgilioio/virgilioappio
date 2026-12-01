@@ -269,6 +269,28 @@ export function OfferBannerSmart({
     );
   }
 
+  // A draft on a job with an approval chain that hasn't gone for approval yet,
+  // or was withdrawn (2026-12-01): it waits on Request approval, not on anyone.
+  if (gated && !summary.approvalRequest) {
+    return (
+      <StatusBanner
+        tone="offer"
+        icon={Hourglass}
+        eyebrow="Offer · draft"
+        meta={`Needs approval · 0 of ${totalSteps}`}
+        title="Offer drafted — send it for approval"
+        sub={`${compSub} · it can't go out until this job's approval chain clears`}
+        actions={
+          <>
+            {openOfferButton}
+            {sendOfferButton}
+            {markHiredButton}
+          </>
+        }
+      />
+    );
+  }
+
   return (
     <StatusBanner
       tone="offer"
