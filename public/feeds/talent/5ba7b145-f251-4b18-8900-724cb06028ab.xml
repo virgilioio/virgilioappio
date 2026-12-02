@@ -2,7 +2,7 @@
 <source>
   <publisher>GoGio</publisher>
   <publisherurl>https://app.gogio.io</publisherurl>
-  <lastbuilddate>2026-12-01T06:54:25.742Z</lastbuilddate>
+  <lastbuilddate>2026-12-02T04:30:46.441Z</lastbuilddate>
   
   <job>
     <referencenumber>aaa342c2-744d-45be-aa00-c7d939eca9c7</referencenumber>
@@ -262,121 +262,5 @@
     <isremote>yes</isremote>
     
     <talent-apply-data><![CDATA[talent-apply-posturl=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-apply-webhook%3Fposting_id%3Debc88d7c-5243-4373-9a83-70a1089f51bb&talent-apply-questions=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-questions%3Fposting_id%3Debc88d7c-5243-4373-9a83-70a1089f51bb]]></talent-apply-data>
-  </job>
-
-  <job>
-    <referencenumber>29157870-2448-41c4-99b8-6b721878ff52-ca</referencenumber>
-    <title><![CDATA[Customer Success Manager]]></title>
-    <company><![CDATA[Virgilio]]></company>
-    
-    
-    <country><![CDATA[Canada]]></country>
-    <dateposted>2026-11-20T16:58:00.321Z</dateposted>
-    <url><![CDATA[https://app.gogio.io/careers/virgilio/customer-success-manager-job-posting-8z8zj2?source=talent]]></url>
-    <description><![CDATA[<h2>About Cadmus</h2>
-<p>Cadmus is a Melbourne-founded education technology company established in 2015 that provides a secure, end-to-end platform for university assessments. The platform supports assignments, exams, group work, and learning analytics, integrating directly with major Learning Management Systems like Canvas, Moodle, Blackboard, and D2L Brightspace. </p>
-<p>By focusing on guiding students through the learning process rather than policing them, Cadmus enhances academic integrity and student outcomes in the age of AI. Currently live in Australia and the UK, Cadmus is backed by SEEK Investments and Glitch Capital following a September 2025 funding round specifically aimed at North American expansion. Independent studies have shown that universities using the platform see an average 7.1x return on investment.</p>
-<h2>About the job</h2>
-<p>As the Customer Success Manager for North America, you will be the company’s first person on the ground in the region. This is a senior, high-impact role focused on guiding new universities through critical 6-month pilots, ensuring they successfully transition from initial integration to long-term partnerships. </p>
-<p>This is a remote position based in Canada (with a preference for Toronto) or the United States, operating at a Senior Specialist level. Because the core team is located in London, you will spend several hours each day working independently across time zones. You will be the face of Cadmus for academics and university leaders, providing high-touch support to ensure the platform is adopted effectively. As the inaugural hire in the region, you will have the opportunity to shape the customer success strategy for North America and potentially build out the local team as the business scales.</p>
-<h2>What you&#39;ll do</h2>
-<ul>
-<li>Own the end-to-end pilot lifecycle for North American universities, navigating them from initial LMS integration to successful long-term partnership.</li>
-<li>Provide high-touch support to faculty and university leaders during the 6-month pilot phase to ensure deep platform engagement.</li>
-<li>Lead the onboarding and training process for new faculty members, assisting them in the redesign of assessments within the Cadmus platform.</li>
-<li>Act as the primary point of contact for academic stakeholders, maintaining credibility when discussing learning outcomes and academic integrity.</li>
-<li>Monitor pilot health and usage data to proactively address risks and ensure high conversion rates.</li>
-<li>Collaborate asynchronously with the London-based team to share regional insights and product feedback.</li>
-<li>Drive customer satisfaction in the North American time zone as a self-starting regional lead, making autonomous decisions to support client needs.</li>
-</ul>
-<h2>What we&#39;re looking for</h2>
-<p>We are looking for an educator who became client-facing, prioritizing a strong learning background alongside customer success expertise.</p>
-<ul>
-<li>7 to 10 years of professional experience in customer success, account management, or client-facing roles.</li>
-<li>Professional experience within Higher Education or Learning and Development (L&amp;D).</li>
-<li>Proven experience managing client-facing pilots, onboarding programs, or complex implementations.</li>
-<li>Presence and credibility when working directly with academics and senior university administrators.</li>
-<li>Comfortable working on your own across time zones and managing a remote territory independently.</li>
-<li>A plus: Experience in EdTech SaaS or working with Learning Management Systems (Canvas, Moodle, Blackboard, or D2L Brightspace).</li>
-<li>Nice to have: A background in Learning Design, Assessment Redesign, or Higher Education teaching.</li>
-<li>Nice to have: Strategic account planning skills and the ambition to eventually lead or build a regional team.</li>
-</ul>
-<h2>Why join Cadmus</h2>
-<ul>
-<li><strong>Foundational Regional Impact:</strong> Play a pivotal role as the first hire in North America, directly influencing how Cadmus expands across the continent.</li>
-<li><strong>Mission-Driven Innovation:</strong> Help universities navigate the challenges of AI by shifting the focus from policing to improving the student learning process.</li>
-<li><strong>Autonomy and Growth:</strong> Work with a high degree of independence and gain the long-term potential to move into leadership as the regional team grows.</li>
-<li><strong>Proven Stability:</strong> Join a company with a verified 7.1x ROI for customers and strong backing from investors like SEEK Investments and Glitch Capital.</li>
-<li><strong>Flexible Work Culture:</strong> Thrive in a fully remote environment that values outcomes, self-motivation, and inclusive professional collaboration.</li>
-</ul>
-]]></description>
-    <jobtype><![CDATA[Full time]]></jobtype>
-    <isremote>yes</isremote>
-    
-    <salary>
-      <currency>CAD</currency>
-      <period>year</period>
-      <min>100000</min>
-      <max>120000</max>
-    </salary>
-    <talent-apply-data><![CDATA[talent-apply-posturl=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-apply-webhook%3Fposting_id%3D29157870-2448-41c4-99b8-6b721878ff52&talent-apply-questions=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-questions%3Fposting_id%3D29157870-2448-41c4-99b8-6b721878ff52]]></talent-apply-data>
-  </job>
-
-  <job>
-    <referencenumber>29157870-2448-41c4-99b8-6b721878ff52-us</referencenumber>
-    <title><![CDATA[Customer Success Manager]]></title>
-    <company><![CDATA[Virgilio]]></company>
-    
-    
-    <country><![CDATA[United States]]></country>
-    <dateposted>2026-11-20T16:58:00.321Z</dateposted>
-    <url><![CDATA[https://app.gogio.io/careers/virgilio/customer-success-manager-job-posting-8z8zj2?source=talent]]></url>
-    <description><![CDATA[<h2>About Cadmus</h2>
-<p>Cadmus is a Melbourne-founded education technology company established in 2015 that provides a secure, end-to-end platform for university assessments. The platform supports assignments, exams, group work, and learning analytics, integrating directly with major Learning Management Systems like Canvas, Moodle, Blackboard, and D2L Brightspace. </p>
-<p>By focusing on guiding students through the learning process rather than policing them, Cadmus enhances academic integrity and student outcomes in the age of AI. Currently live in Australia and the UK, Cadmus is backed by SEEK Investments and Glitch Capital following a September 2025 funding round specifically aimed at North American expansion. Independent studies have shown that universities using the platform see an average 7.1x return on investment.</p>
-<h2>About the job</h2>
-<p>As the Customer Success Manager for North America, you will be the company’s first person on the ground in the region. This is a senior, high-impact role focused on guiding new universities through critical 6-month pilots, ensuring they successfully transition from initial integration to long-term partnerships. </p>
-<p>This is a remote position based in Canada (with a preference for Toronto) or the United States, operating at a Senior Specialist level. Because the core team is located in London, you will spend several hours each day working independently across time zones. You will be the face of Cadmus for academics and university leaders, providing high-touch support to ensure the platform is adopted effectively. As the inaugural hire in the region, you will have the opportunity to shape the customer success strategy for North America and potentially build out the local team as the business scales.</p>
-<h2>What you&#39;ll do</h2>
-<ul>
-<li>Own the end-to-end pilot lifecycle for North American universities, navigating them from initial LMS integration to successful long-term partnership.</li>
-<li>Provide high-touch support to faculty and university leaders during the 6-month pilot phase to ensure deep platform engagement.</li>
-<li>Lead the onboarding and training process for new faculty members, assisting them in the redesign of assessments within the Cadmus platform.</li>
-<li>Act as the primary point of contact for academic stakeholders, maintaining credibility when discussing learning outcomes and academic integrity.</li>
-<li>Monitor pilot health and usage data to proactively address risks and ensure high conversion rates.</li>
-<li>Collaborate asynchronously with the London-based team to share regional insights and product feedback.</li>
-<li>Drive customer satisfaction in the North American time zone as a self-starting regional lead, making autonomous decisions to support client needs.</li>
-</ul>
-<h2>What we&#39;re looking for</h2>
-<p>We are looking for an educator who became client-facing, prioritizing a strong learning background alongside customer success expertise.</p>
-<ul>
-<li>7 to 10 years of professional experience in customer success, account management, or client-facing roles.</li>
-<li>Professional experience within Higher Education or Learning and Development (L&amp;D).</li>
-<li>Proven experience managing client-facing pilots, onboarding programs, or complex implementations.</li>
-<li>Presence and credibility when working directly with academics and senior university administrators.</li>
-<li>Comfortable working on your own across time zones and managing a remote territory independently.</li>
-<li>A plus: Experience in EdTech SaaS or working with Learning Management Systems (Canvas, Moodle, Blackboard, or D2L Brightspace).</li>
-<li>Nice to have: A background in Learning Design, Assessment Redesign, or Higher Education teaching.</li>
-<li>Nice to have: Strategic account planning skills and the ambition to eventually lead or build a regional team.</li>
-</ul>
-<h2>Why join Cadmus</h2>
-<ul>
-<li><strong>Foundational Regional Impact:</strong> Play a pivotal role as the first hire in North America, directly influencing how Cadmus expands across the continent.</li>
-<li><strong>Mission-Driven Innovation:</strong> Help universities navigate the challenges of AI by shifting the focus from policing to improving the student learning process.</li>
-<li><strong>Autonomy and Growth:</strong> Work with a high degree of independence and gain the long-term potential to move into leadership as the regional team grows.</li>
-<li><strong>Proven Stability:</strong> Join a company with a verified 7.1x ROI for customers and strong backing from investors like SEEK Investments and Glitch Capital.</li>
-<li><strong>Flexible Work Culture:</strong> Thrive in a fully remote environment that values outcomes, self-motivation, and inclusive professional collaboration.</li>
-</ul>
-]]></description>
-    <jobtype><![CDATA[Full time]]></jobtype>
-    <isremote>yes</isremote>
-    
-    <salary>
-      <currency>CAD</currency>
-      <period>year</period>
-      <min>100000</min>
-      <max>120000</max>
-    </salary>
-    <talent-apply-data><![CDATA[talent-apply-posturl=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-apply-webhook%3Fposting_id%3D29157870-2448-41c4-99b8-6b721878ff52&talent-apply-questions=https%3A%2F%2Fetrxjxstjfcozdjumfsj.supabase.co%2Ffunctions%2Fv1%2Ftalent-questions%3Fposting_id%3D29157870-2448-41c4-99b8-6b721878ff52]]></talent-apply-data>
   </job>
 </source>
