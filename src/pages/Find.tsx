@@ -357,9 +357,10 @@ export default function Find() {
                     />
                   )}
 
-                  {/* Gio searching: over the results area, one instance for the whole search. */}
+                  {/* Gio searching: over the results area, one instance for the whole search,
+                      pinned to its top so it's in view on a tall page (2026-12-02). */}
                   {session?.shown && (
-                    <div className="gio-find-in absolute inset-0 z-10 flex justify-center overflow-y-auto bg-card px-5 py-10 sm:items-center">
+                    <div className="gio-find-in absolute inset-0 z-10 flex items-start justify-center overflow-y-auto bg-card px-5 pb-10 pt-8 sm:pt-12">
                       <FindSearching
                         key={session.key}
                         state={session.state}

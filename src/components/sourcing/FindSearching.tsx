@@ -454,6 +454,14 @@ export function FindSearching({ state, query, count = 0, foundText, onStop, onVi
     finishRef.current?.()
   }, [state])
 
+  // When the search lands, the result and View results come into view: on a tall
+  // page the panel could sit below the fold, so the count went unseen (2026-12-02).
+  const actionsRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!resolved || state !== 'done') return
+    actionsRef.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' })
+  }, [resolved, state, reduced])
+
   const searching = !resolving
   const found = state === 'done'
   const statusText = resolving ? (found ? foundText ?? `Found ${count} strong ${count === 1 ? 'match' : 'matches'}` : labelRef.current) : label
@@ -522,7 +530,7 @@ export function FindSearching({ state, query, count = 0, foundText, onStop, onVi
       </p>
 
       {/* 5 · Actions */}
-      <div className={cn('mt-5 flex items-center justify-center gap-2')}>
+      <div ref={actionsRef} className={cn('mt-5 flex scroll-mb-6 items-center justify-center gap-2')}>
         {!resolving && onStop && (
           <Button variant="secondary" onClick={onStop}>Stop</Button>
         )}

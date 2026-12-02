@@ -118,66 +118,81 @@ function buildQueryAttempts(criteria: SearchCriteria): Array<{ label: string; qu
   return attempts;
 }
 
+// PDL hides fields the plan doesn't unlock as `true` instead of a value (emails,
+// phone_numbers, location_names...). Read lists and text only when they are one,
+// so a hidden field never stops the whole search (2026-12-02).
+const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+const joined = (v: unknown): string | null => {
+  const parts = arr(v).filter((x) => typeof x === 'string' && x.trim());
+  return parts.length ? parts.join(', ') : null;
+};
+
 /**
  * Map a PDL person result to our MatchedCandidate shape with ALL fields
  */
 function mapPdlCandidate(person: any): any {
-  const experience = (person.experience || []).map((exp: any) => ({
-    company: exp.company?.name || null,
-    title: exp.title?.name || null,
+  const experience = arr(person.experience).filter((exp: any) => exp && typeof exp === 'object').map((exp: any) => ({
+    company: str(exp.company?.name),
+    title: str(exp.title?.name),
     start_date: exp.start_date || null,
     end_date: exp.end_date || null,
-    is_current: exp.is_primary || false,
-    location: exp.location_names?.join(', ') || null,
-    summary: exp.summary || null,
+    is_current: exp.is_primary === true,
+    location: joined(exp.location_names),
+    summary: str(exp.summary),
     company_size: exp.company?.size || null,
     company_industry: exp.company?.industry || null,
   }));
 
-  const education = (person.education || []).map((edu: any) => ({
-    school: edu.school?.name || null,
-    degree: edu.degrees?.join(', ') || null,
-    field_of_study: edu.majors?.join(', ') || null,
+  const education = arr(person.education).filter((edu: any) => edu && typeof edu === 'object').map((edu: any) => ({
+    school: str(edu.school?.name),
+    degree: joined(edu.degrees),
+    field_of_study: joined(edu.majors),
     start_date: edu.start_date || null,
     end_date: edu.end_date || null,
   }));
 
-  const certifications = (person.certifications || []).map((cert: any) => ({
-    name: cert.name || cert,
-    organization: cert.organization || null,
-  }));
+  const certifications = arr(person.certifications)
+    .map((cert: any) => ({
+      name: typeof cert === 'string' ? str(cert) : str(cert?.name),
+      organization: cert && typeof cert === 'object' ? str(cert.organization) : null,
+    }))
+    .filter((c) => c.name);
 
-  const emails = (person.emails || []).map((e: any) => ({
-    address: typeof e === 'string' ? e : (e.address || e),
-    type: typeof e === 'object' ? e.type : null,
-  }));
+  const emails = arr(person.emails)
+    .map((e: any) => ({
+      address: typeof e === 'string' ? str(e) : str(e?.address),
+      type: e && typeof e === 'object' ? str(e.type) : null,
+    }))
+    .filter((e) => e.address);
 
-  const phones = (person.phone_numbers || person.mobile_phone ?
-    [...(person.phone_numbers || []), person.mobile_phone].filter(Boolean) : []
-  ).map((p: any) => ({
-    number: typeof p === 'string' ? p : (p.number || p),
-    type: typeof p === 'object' ? p.type : null,
-  }));
+  const phones = [...arr(person.phone_numbers), person.mobile_phone]
+    .map((p: any) => ({
+      number: typeof p === 'string' ? str(p) : str(p?.number),
+      type: p && typeof p === 'object' ? str(p.type) : null,
+    }))
+    .filter((p) => p.number);
 
   const currentExp = experience.find((e: any) => e.is_current) || experience[0];
+  const name = str(person.full_name) || [str(person.first_name), str(person.last_name)].filter(Boolean).join(' ');
 
   return {
     pdl_id: person.id,
-    full_name: person.full_name || `${person.first_name || ''} ${person.last_name || ''}`.trim(),
-    candidate_name: person.full_name || `${person.first_name || ''} ${person.last_name || ''}`.trim(),
-    headline: person.headline || currentExp?.title || null,
-    current_title: person.job_title || currentExp?.title || null,
-    current_company: person.job_company_name || currentExp?.company || null,
-    linkedin_url: person.linkedin_url || null,
-    github_url: person.github_url || null,
-    twitter_url: person.twitter_url || null,
-    website_url: person.website_url || person.personal_urls?.[0] || null,
-    location_city: person.location_locality || null,
-    location_state: person.location_region || null,
-    location_country: person.location_country || null,
-    summary: person.summary || person.bio || null,
-    skills: person.skills || [],
-    job_title_levels: person.job_title_levels || [],
+    full_name: name,
+    candidate_name: name,
+    headline: str(person.headline) || currentExp?.title || null,
+    current_title: str(person.job_title) || currentExp?.title || null,
+    current_company: str(person.job_company_name) || currentExp?.company || null,
+    linkedin_url: str(person.linkedin_url),
+    github_url: str(person.github_url),
+    twitter_url: str(person.twitter_url),
+    website_url: str(person.website_url) || str(arr(person.personal_urls)[0]),
+    location_city: str(person.location_locality),
+    location_state: str(person.location_region),
+    location_country: str(person.location_country),
+    summary: str(person.summary) || str(person.bio),
+    skills: arr(person.skills).filter((x: any) => typeof x === 'string'),
+    job_title_levels: arr(person.job_title_levels).filter((x: any) => typeof x === 'string'),
     experience,
     education,
     certifications,
@@ -185,7 +200,7 @@ function mapPdlCandidate(person: any): any {
     phones,
     has_email: emails.length > 0,
     has_phone: phones.length > 0,
-    has_location: !!(person.location_locality || person.location_region || person.location_country),
+    has_location: !!(str(person.location_locality) || str(person.location_region) || str(person.location_country)),
     source: 'pdl',
     is_preview: false,
     needs_enrichment: false,
@@ -223,7 +238,7 @@ async function executePdlSearch(
 
   const data = await response.json();
   return {
-    people: data.data || [],
+    people: arr(data?.data),
     totalAvailable: data.total || 0,
     status: response.status,
   };
