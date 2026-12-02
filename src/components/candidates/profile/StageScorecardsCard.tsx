@@ -23,6 +23,8 @@ export interface ScorecardStageGroup {
   stageName: string
   /** True for the candidate's current stage (drives the "required to advance" banner). */
   isCurrent: boolean
+  /** The stage was taken out of the hiring plan; its scorecards stay (2026-12-02). */
+  removed?: boolean
   /** All scorecards (submitted + AI drafts) belonging to this stage. */
   scorecards: ScorecardWithAuthor[]
   /** Interviewers who still owe a scorecard for this stage. */
@@ -429,6 +431,9 @@ export function StageScorecardsCard({
                   </span>
                   {g.isCurrent && (
                     <span className="font-inter text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#6F3FF5]">· Current</span>
+                  )}
+                  {g.removed && (
+                    <span data-stage-removed className="font-inter text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#8B8F9E]">· Removed from plan</span>
                   )}
                   {bannerActive && (
                     <span className="ml-auto inline-flex items-center gap-2 font-poppins text-[11.5px] text-[#5A6072]">

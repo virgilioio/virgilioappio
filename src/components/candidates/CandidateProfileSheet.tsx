@@ -319,6 +319,9 @@ const activity = useCandidateActivity(candidateId, jobId)
 
 type PlanStageOption = { jhsId: string; stage: JobStage; position: number }
 const [planStages, setPlanStages] = useState<PlanStageOption[]>([])
+// Stages taken out of the plan (2026-12-02): never offered as a stage, but
+// their interviews and scorecards stay on the profile under their names.
+const [removedStages, setRemovedStages] = useState<PlanStageOption[]>([])
 const [openStageId, setOpenStageId] = useState<string | null>(null)
 
 // Scorecards
@@ -442,7 +445,7 @@ const ratingToVerdict = (r?: string | null): SubmittedVerdict | null => {
 }
 
 const submittedScorecardRows: SubmittedScorecardRow[] = useMemo(() => {
-  const stageNameById = new Map(planStages.map(p => [p.jhsId, p.stage.stage_name]))
+  const stageNameById = new Map([...planStages, ...removedStages].map(p => [p.jhsId, p.stage.stage_name]))
   const positionById = new Map(planStages.map(p => [p.jhsId, p.position]))
   return allScorecards
     .filter(s => !s.is_ai_draft && !!s.rating)
@@ -463,7 +466,7 @@ const submittedScorecardRows: SubmittedScorecardRow[] = useMemo(() => {
       scores: (s as any).criterion_scores ?? [],
       submittedAt: s.updated_at,
     }))
-}, [allScorecards, planStages, user?.id])
+}, [allScorecards, planStages, removedStages, user?.id])
 
 // Application-wide requirement data: keeps pending/required scorecards from
 // earlier stages visible after the candidate advances.
@@ -487,7 +490,7 @@ const scorecardStageGroups: ScorecardStageGroup[] = useMemo(() => {
     if (!s.stage_instance_id) continue
     ;(byStage[s.stage_instance_id] ||= []).push(s)
   }
-  return reached.map(p => {
+  const groups: ScorecardStageGroup[] = reached.map(p => {
     const req = appRequirements.byStage[p.jhsId]
     return {
       stageInstanceId: p.jhsId,
@@ -499,7 +502,23 @@ const scorecardStageGroups: ScorecardStageGroup[] = useMemo(() => {
       totalExpected: req?.totalExpected ?? 0,
     }
   })
-}, [planStages, currentStagePosition, allScorecards, appRequirements.byStage, activeStageInstanceId])
+  // Scorecards filed under a stage that left the plan stay, after the rest.
+  for (const p of removedStages) {
+    const cards = byStage[p.jhsId] || []
+    if (!cards.length) continue
+    groups.push({
+      stageInstanceId: p.jhsId,
+      stageName: p.stage.stage_name,
+      isCurrent: false,
+      removed: true,
+      scorecards: cards,
+      pending: [],
+      required: false,
+      totalExpected: 0,
+    })
+  }
+  return groups
+}, [planStages, removedStages, currentStagePosition, allScorecards, appRequirements.byStage, activeStageInstanceId])
 
 
 // Dismiss AI draft scorecard
@@ -830,8 +849,10 @@ const stageHasAutomation = useMemo(() => {
     if (!open || !jobId) return
     ;(async () => {
       try {
-        const stages = await loadHiringPlanInstances(jobId)
+        const all = await loadHiringPlanInstances(jobId, { includeRemoved: true })
+        const stages = all.filter((s) => !s.removedAt)
         setPlanStages(stages)
+        setRemovedStages(all.filter((s) => s.removedAt))
         if (stages && stages.length && openStageId === null) {
           setOpenStageId(stages[0].stage.id)
         }

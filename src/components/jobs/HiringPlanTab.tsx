@@ -6,12 +6,16 @@ import { useJobStages } from '@/hooks/useJobStages'
 import { Button } from '@/components/ui/button'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Plus } from 'lucide-react'
+import { Plus, ArchiveRestore, Archive } from 'lucide-react'
 import { toast } from '@/hooks/use-toast'
 import { DraggableStageItem } from './DraggableStageItem'
 import { useJobHiringPlan, type HiringPlanInput } from '@/hooks/useJobHiringPlan'
 import { supabase } from '@/lib/supabaseClient'
 import { confirmDestructive } from '@/components/ui/confirm-dialog'
+import { ConfirmDestructiveDialog } from '@/components/ui/confirm-destructive'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { undoToast } from '@/lib/undoToast'
+import { format } from 'date-fns'
 import { ReadOnlyOverlay } from '@/components/ui/read-only-overlay'
 import { StageConfigSheet } from './StageConfigSheet'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -42,6 +46,33 @@ interface HiringPlanTabProps {
   hideHeader?: boolean
 }
 
+/** A stage taken out of the plan and kept for its history (2026-12-02). */
+interface RemovedRow {
+  jhsId: string
+  name: string
+  removedAt: string
+}
+
+/** What the remove dialog is about: a saved stage with history. */
+interface RemoveAsk {
+  row: PlanRow
+  name: string
+  candidates: number
+  scorecards: number
+  interviews: number
+  upcoming: number
+  targets: { jhsId: string; name: string }[]
+  target: string
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** The words the database uses (GJS01–GJS06), else a plain retry line. */
+function stageError(error: unknown, fallback: string): string {
+  const e = error as { code?: string; message?: string } | null
+  return e?.code && /^GJS0\d$/.test(e.code) && e.message ? e.message : fallback
+}
+
 const newTempId = () => `tmp-${(globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2))}`
 
 export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: HiringPlanTabProps) {
@@ -50,6 +81,10 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
   const [activeId, setActiveId] = useState<string | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isInitialized, setIsInitialized] = useState(false)
+  // Stages taken out of the plan, kept for their history, with Restore.
+  const [removedRows, setRemovedRows] = useState<RemovedRow[]>([])
+  const [removeAsk, setRemoveAsk] = useState<RemoveAsk | null>(null)
+  const [restoring, setRestoring] = useState<string | null>(null)
   const { isSavingPlan, loadHiringPlanInstances, saveHiringPlan } = useJobHiringPlan()
 
   // Configuration sheet state
@@ -104,6 +139,26 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
     }))
   }
 
+  const stageLabel = (inst: { customStageName?: string | null; stage: { stage_name: string } }) =>
+    inst.customStageName?.trim() || inst.stage.stage_name
+
+  /** The plan (stages still in it) and the stages taken out of it. */
+  const splitInstances = (instances: Awaited<ReturnType<typeof loadHiringPlanInstances>>) => {
+    const live = instances.filter((i) => !i.removedAt)
+    const removed = instances
+      .filter((i) => i.removedAt)
+      .map((i) => ({ jhsId: i.jhsId, name: stageLabel(i), removedAt: i.removedAt as string }))
+      .sort((a, b) => b.removedAt.localeCompare(a.removedAt))
+    return { live, removed }
+  }
+
+  const reloadPlan = async () => {
+    const { live, removed } = splitInstances(await loadHiringPlanInstances(jobId, { includeRemoved: true }))
+    setPlanRows(rowsFromInstances(live))
+    setRemovedRows(removed)
+    setHasUnsavedChanges(false)
+  }
+
   const sortStagesByPriority = (list: JobStage[]) => {
     return [...list].sort((a, b) => {
       if (isLastPriorityStage(a) && !isLastPriorityStage(b)) return 1
@@ -124,7 +179,8 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
 
     const init = async () => {
       try {
-        const instances = await loadHiringPlanInstances(jobId)
+        const { live: instances, removed } = splitInstances(await loadHiringPlanInstances(jobId, { includeRemoved: true }))
+        setRemovedRows(removed)
 
         let rows: PlanRow[]
         if (instances.length > 0) {
@@ -215,35 +271,53 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
       return
     }
 
-    // J16 (Block B §16): what the stage holds decides the dialog. Candidates in
-    // it move back a stage (type to confirm); its interviewers, scorecard
-    // questions, automations and submitted scorecards are deleted with it;
-    // booked interviews block it, because the database keeps that history.
+    // What the stage holds decides the dialog. A stage with history (interviews,
+    // scorecards, candidates who passed through) leaves the plan and keeps it
+    // (job_stage_remove, 2026-12-02): its candidates move to a stage you pick and
+    // it can be restored. One with no history is deleted as before.
     const count = (q: any) => q.then((r: { count: number | null; error: unknown }) => (r.error ? 0 : r.count ?? 0)) as Promise<number>
-    let candidates = 0, scorecards = 0, bookings = 0
+    let candidates = 0, scorecards = 0, bookings = 0, upcoming = 0, hasHistory = false
     try {
-      ;[candidates, scorecards, bookings] = await Promise.all([
+      ;[candidates, scorecards, bookings, upcoming] = await Promise.all([
         count(supabase.from('job_candidate_associations').select('id', { count: 'exact', head: true }).eq('job_id', jobId).eq('current_stage_id', row.jhsId)),
         count(supabase.from('job_stage_scorecards').select('id', { count: 'exact', head: true }).eq('stage_instance_id', row.jhsId)),
         count(supabase.from('scheduled_bookings').select('id', { count: 'exact', head: true }).eq('job_hiring_stage_id', row.jhsId)),
+        count(supabase.from('scheduled_bookings').select('id', { count: 'exact', head: true }).eq('job_hiring_stage_id', row.jhsId)
+          .gt('scheduled_start', new Date().toISOString()).neq('status', 'cancelled')),
       ])
+      const { data } = await supabase.rpc('job_stage_has_history', { _stage: row.jhsId })
+      hasHistory = !!data || bookings > 0 || scorecards > 0
     } catch {
       /* counted as 0; the database still refuses what it must */
-    }
-    const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
-
-    if (bookings > 0) {
-      await confirmDestructive({
-        variant: 'blocked',
-        title: `The ${name} stage can’t be deleted`,
-        description: `${plural(bookings, 'interview')} ${bookings === 1 ? 'was' : 'were'} booked in this stage, and that history has to stay. It stays in the plan; you can still rename it or change its settings from Edit.`,
-        confirmLabel: '',
-      })
-      return
+      hasHistory = bookings > 0 || scorecards > 0
     }
 
     const idx = planRows.findIndex((r) => r.instanceId === instanceId)
     const rest = planRows.filter((r) => r.instanceId !== instanceId)
+
+    // A stage with history leaves the plan and keeps it (2026-12-02): its
+    // interviews and scorecards stay under its own name; candidates in it move
+    // to a stage you pick (the one before, by default).
+    if (hasHistory) {
+      const targets = rest
+        .filter((r) => r.jhsId)
+        .map((r) => ({ jhsId: r.jhsId as string, name: r.customStageName?.trim() || r.stage.stage_name }))
+      if (candidates > 0 && targets.length === 0) {
+        await confirmDestructive({
+          variant: 'blocked',
+          title: `The ${name} stage can’t be removed yet`,
+          description: `It holds ${plural(candidates, 'candidate')} and there’s no other saved stage to move them to. Add another stage and save the plan first.`,
+          confirmLabel: '',
+        })
+        return
+      }
+      const before = [...planRows.slice(0, Math.max(idx, 0))].reverse().find((r) => r.jhsId)
+      setRemoveAsk({
+        row, name, candidates, scorecards, interviews: bookings, upcoming, targets,
+        target: before?.jhsId ?? targets[0]?.jhsId ?? '',
+      })
+      return
+    }
     // Candidates and scorecards never leave the pipeline (Allan, 2026-10-13):
     // they move to the stage before, or to the stage after when this one is
     // first. A plan's only stage can't go while it holds either.
@@ -303,15 +377,68 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
   const buildSaveInput = (rows: PlanRow[]): HiringPlanInput[] =>
     rows.map((r) => ({ jhsId: r.jhsId, stage_id: r.stage.id, customStageName: r.customStageName ?? null }))
 
+  // Remove a stage with history from the plan (job_stage_remove). Unsaved plan
+  // changes are saved first, so the database and the screen agree.
+  const confirmRemoveFromPlan = async () => {
+    const ask = removeAsk
+    if (!ask?.row.jhsId) return
+    try {
+      if (hasUnsavedChanges) await saveHiringPlan(jobId, buildSaveInput(planRows))
+      const { data, error } = await supabase.rpc('job_stage_remove', {
+        _stage: ask.row.jhsId,
+        _move_to: ask.candidates > 0 ? ask.target : undefined,
+      })
+      if (error) throw error
+      await reloadPlan()
+      const moved = Number((data as { candidates_moved?: number } | null)?.candidates_moved ?? 0)
+      const target = ask.targets.find((t) => t.jhsId === ask.target)?.name
+      const stageId = ask.row.jhsId
+      undoToast(
+        `${ask.name} removed from the plan`,
+        async () => {
+          const { error: undoErr } = await supabase.rpc('job_stage_restore', { _stage: stageId })
+          if (undoErr) {
+            toast({ title: `Couldn’t put ${ask.name} back`, description: stageError(undoErr, 'Try Restore under Removed from the plan.'), variant: 'destructive' })
+            return
+          }
+          await reloadPlan()
+        },
+        moved > 0 && target
+          ? `${plural(moved, 'candidate')} moved to ${target}. Its interviews and scorecards stay.`
+          : 'Its interviews and scorecards stay.',
+      )
+    } catch (error) {
+      // The dialog has closed (§13, Pattern 1): say so where it's seen.
+      toast({
+        title: `Couldn’t remove ${ask.name}`,
+        description: stageError(error, 'Nothing changed; try again.'),
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const restoreStage = async (r: RemovedRow) => {
+    setRestoring(r.jhsId)
+    try {
+      if (hasUnsavedChanges) await saveHiringPlan(jobId, buildSaveInput(planRows))
+      const { error } = await supabase.rpc('job_stage_restore', { _stage: r.jhsId })
+      if (error) throw error
+      await reloadPlan()
+      toast({ title: `${r.name} is back in the plan`, description: 'It’s at the end of the plan; drag it where it belongs.' })
+    } catch (error) {
+      toast({ title: `Couldn’t restore ${r.name}`, description: stageError(error, 'Try again.'), variant: 'destructive' })
+    } finally {
+      setRestoring(null)
+    }
+  }
+
   const handleConfirmRemove = async (
     row: PlanRow, name: string, moved: number, targetName: string, targetIndex: number, wasFirst: boolean,
   ) => {
     const newRows = planRows.filter((r) => r.instanceId !== row.instanceId)
     await saveHiringPlan(jobId, buildSaveInput(newRows), row.jhsId ? { moveTo: { [row.jhsId]: targetIndex } } : {})
     // Reload instances to get fresh jhsIds and the correct count of duplicates
-    const refreshed = await loadHiringPlanInstances(jobId)
-    setPlanRows(rowsFromInstances(refreshed))
-    setHasUnsavedChanges(false)
+    await reloadPlan()
 
     toast({
       title: `${name} deleted`,
@@ -476,6 +603,79 @@ export function HiringPlanTab({ jobId, readOnly = false, hideHeader = false }: H
 
 
 
+
+      {removedRows.length > 0 && (
+        <section className="space-y-2" aria-label="Removed from the plan">
+          <h3 className="font-poppins" style={{ fontSize: 12.5, fontWeight: 600, color: '#1F2230', letterSpacing: '-0.005em' }}>
+            Removed from the plan
+          </h3>
+          <p className="font-inter" style={{ fontSize: 12.5, lineHeight: 1.5, color: '#5A6072' }}>
+            Their interviews and scorecards stay on each candidate’s profile under these names.
+          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {removedRows.map((r) => (
+              <div
+                key={r.jhsId}
+                data-removed-stage={r.jhsId}
+                className="flex items-center gap-3 rounded-[10px] border bg-white px-3"
+                style={{ minHeight: 48, borderColor: '#E7E8EE' }}
+              >
+                <Archive aria-hidden className="shrink-0" style={{ width: 16, height: 16, color: '#8B8F9E' }} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-inter" style={{ fontSize: 13.5, color: '#1F2230' }}>{r.name}</p>
+                  <p className="font-inter tabular-nums" style={{ fontSize: 12, color: '#8B8F9E' }}>
+                    Removed {format(new Date(r.removedAt), 'MMM d, yyyy')}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={ArchiveRestore}
+                  loading={restoring === r.jhsId}
+                  disabled={readOnly || !!restoring}
+                  onClick={() => void restoreStage(r)}
+                >
+                  Restore
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <ConfirmDestructiveDialog
+        open={!!removeAsk}
+        onOpenChange={(o) => { if (!o) setRemoveAsk(null) }}
+        variant="archive"
+        title={removeAsk ? `Remove ${removeAsk.name} from the plan?` : ''}
+        description={removeAsk ? [
+          removeAsk.interviews > 0 || removeAsk.scorecards > 0
+            ? `Its ${[removeAsk.interviews > 0 ? plural(removeAsk.interviews, 'interview') : '', removeAsk.scorecards > 0 ? plural(removeAsk.scorecards, 'scorecard') : ''].filter(Boolean).join(' and ')} stay on each candidate’s profile under ${removeAsk.name}.`
+            : `Its history stays on each candidate’s profile under ${removeAsk.name}.`,
+          removeAsk.upcoming > 0
+            ? `${plural(removeAsk.upcoming, 'interview')} still to come ${removeAsk.upcoming === 1 ? 'goes' : 'go'} ahead; ${removeAsk.upcoming === 1 ? 'its scorecard is' : 'their scorecards are'} filed under it.`
+            : '',
+          'Its automations pause. You can restore it from Removed from the plan.',
+        ].filter(Boolean).join(' ') : undefined}
+        confirmLabel="Remove stage"
+        onConfirm={confirmRemoveFromPlan}
+      >
+        {removeAsk && removeAsk.candidates > 0 && (
+          <div className="space-y-1.5">
+            <label htmlFor="remove-stage-target" className="font-inter" style={{ fontSize: 12.5, fontWeight: 500, color: '#1F2230' }}>
+              Move its {plural(removeAsk.candidates, 'candidate')} to
+            </label>
+            <Select value={removeAsk.target} onValueChange={(v) => setRemoveAsk((a) => (a ? { ...a, target: v } : a))}>
+              <SelectTrigger id="remove-stage-target"><SelectValue placeholder="Choose a stage" /></SelectTrigger>
+              <SelectContent>
+                {removeAsk.targets.map((t) => (
+                  <SelectItem key={t.jhsId} value={t.jhsId}>{t.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </ConfirmDestructiveDialog>
 
       <StageConfigSheet
         open={configSheetOpen}
