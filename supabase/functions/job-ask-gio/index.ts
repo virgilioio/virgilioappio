@@ -142,6 +142,7 @@ Deno.serve(async (req) => {
           'id, position, custom_stage_name, sla_days, stage:job_stages!job_hiring_stages_stage_id_fkey(stage_name, stage_type)',
         )
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .order('position', { ascending: true }),
       supabase
         .from('job_candidate_associations')

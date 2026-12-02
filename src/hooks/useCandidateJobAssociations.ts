@@ -168,6 +168,7 @@ async function fetchAssociationDetails(candidateIds: string[]): Promise<Associat
       .from('job_hiring_stages')
       .select('job_id, position')
       .in('job_id', ids)
+      .is('removed_at', null)
     if (stagesError) {
       console.error('Error fetching job stages for progress:', stagesError)
       return []

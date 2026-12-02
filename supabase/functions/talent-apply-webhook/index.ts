@@ -189,6 +189,7 @@ Deno.serve(async (req) => {
       .from('job_hiring_stages')
       .select('id')
       .eq('job_id', posting.job_id)
+      .is('removed_at', null)
       .order('position', { ascending: true })
       .limit(1)
       .maybeSingle()

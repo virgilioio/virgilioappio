@@ -65,6 +65,7 @@ export function useStagePerformanceMetrics(
         .from('job_hiring_stages')
         .select('id, job_id, position, custom_stage_name, job_stages(stage_name)')
         .in('job_id', c)
+        .is('removed_at', null)
         .order('position', { ascending: true }))
       if (sErr) throw sErr
 

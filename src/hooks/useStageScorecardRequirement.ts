@@ -93,6 +93,7 @@ export function useStageScorecardRequirement(
           .from('job_hiring_stages')
           .select('custom_stage_name, position, job_stages!inner(stage_name)')
           .eq('job_id', stageAny.job_id)
+          .is('removed_at', null)
           .gt('position', stageAny.position)
           .order('position', { ascending: true })
           .limit(1)

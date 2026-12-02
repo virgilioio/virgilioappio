@@ -66,6 +66,7 @@ serve(async (req) => {
       .from('job_hiring_stages')
       .select('id, stage_id, position')
       .eq('job_id', targetJobId)
+      .is('removed_at', null)
 
     // Map source stage IDs to target stage IDs (matching by stage_id)
     const stageMapping = new Map<string, string>()

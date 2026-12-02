@@ -30,6 +30,7 @@ export function useApplicationReviewCounts() {
           .from('job_hiring_stages')
           .select('id, job_id, job_stages!job_hiring_stages_stage_id_fkey(stage_type)')
           .in('job_id', chunk)
+          .is('removed_at', null)
 
         if (error) {
           console.error('Error fetching hiring stages:', error)

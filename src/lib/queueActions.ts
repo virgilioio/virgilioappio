@@ -19,6 +19,7 @@ export async function nextStageFor(jobId: string, currentJhsId: string | null | 
     .from('job_hiring_stages')
     .select('id, stage_id, position, custom_stage_name')
     .eq('job_id', jobId)
+    .is('removed_at', null)
     .order('position', { ascending: true })
   if (error) throw error
   if (!plan?.length) return null

@@ -344,3 +344,84 @@ begin
   return v_moved;
 end;
 $function$;
+
+-- The pipeline summaries count the stages in the plan.
+CREATE OR REPLACE FUNCTION public.get_pipeline_job_metrics(job_ids uuid[])
+ RETURNS TABLE(job_id uuid, active_candidates integer, stages jsonb, overall_start_count integer, overall_hired_count integer)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+BEGIN
+  RETURN QUERY
+  WITH job_stages_data AS (
+    SELECT
+      jhs.job_id,
+      jhs.id as jhs_id,
+      jhs.position,
+      js.id as stage_id,
+      js.stage_name,
+      js.stage_type
+    FROM public.job_hiring_stages jhs
+    JOIN public.job_stages js ON js.id = jhs.stage_id
+    WHERE jhs.job_id = ANY(job_ids) AND jhs.removed_at IS NULL
+  ),
+  stage_counts AS (
+    SELECT
+      jsd.job_id,
+      jsd.jhs_id,
+      jsd.stage_id,
+      jsd.stage_name,
+      jsd.stage_type,
+      jsd.position,
+      COUNT(jca.id) as count_in_stage
+    FROM job_stages_data jsd
+    LEFT JOIN public.job_candidate_associations jca
+      ON jca.current_stage_id = jsd.jhs_id
+      AND jca.status = 'active'
+    GROUP BY jsd.job_id, jsd.jhs_id, jsd.stage_id, jsd.stage_name, jsd.stage_type, jsd.position
+  ),
+  first_stage_counts AS (
+    SELECT
+      sc.job_id,
+      sc.count_in_stage as first_count
+    FROM stage_counts sc
+    WHERE sc.position = (SELECT MIN(position) FROM stage_counts sc2 WHERE sc2.job_id = sc.job_id)
+  ),
+  hired_counts AS (
+    SELECT
+      jca.job_id,
+      COUNT(*) as hired_count
+    FROM public.job_candidate_associations jca
+    WHERE jca.job_id = ANY(job_ids) AND jca.status = 'hired'
+    GROUP BY jca.job_id
+  )
+  SELECT
+    j.id as job_id,
+    COALESCE((
+      SELECT COUNT(*)::integer
+      FROM public.job_candidate_associations jca2
+      JOIN public.job_hiring_stages jhs2 ON jhs2.id = jca2.current_stage_id
+      JOIN public.job_stages js2 ON js2.id = jhs2.stage_id
+      WHERE jca2.job_id = j.id
+        AND jca2.status = 'active'
+        AND js2.stage_type NOT IN ('offer', 'onboarding')
+    ), 0) as active_candidates,
+    COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'stage_id', sc.stage_id,
+          'stage_name', sc.stage_name,
+          'stage_type', sc.stage_type,
+          'count_in_stage', sc.count_in_stage,
+          'position', sc.position
+        ) ORDER BY sc.position
+      )
+      FROM stage_counts sc
+      WHERE sc.job_id = j.id
+    ), '[]'::jsonb) as stages,
+    COALESCE((SELECT fsc.first_count::integer FROM first_stage_counts fsc WHERE fsc.job_id = j.id), 0) as overall_start_count,
+    COALESCE((SELECT hc.hired_count::integer FROM hired_counts hc WHERE hc.job_id = j.id), 0) as overall_hired_count
+  FROM unnest(job_ids) as j(id);
+END;
+$function$;

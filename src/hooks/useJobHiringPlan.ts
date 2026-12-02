@@ -9,6 +9,8 @@ export type HiringPlanInstance = {
   stage: JobStage
   position: number
   customStageName?: string | null
+  /** Taken out of the plan (2026-12-02): kept for its history, never offered as a stage. */
+  removedAt?: string | null
 }
 
 export type HiringPlanInput = {
@@ -33,12 +35,15 @@ export function useJobHiringPlan() {
     return instances.map((i) => i.stage)
   }, [])
 
-  const loadHiringPlanInstancesInternal = async (jobId: string): Promise<HiringPlanInstance[]> => {
-    const { data: planEntries, error: planError } = await supabase
+  // The plan is the stages still in it. `includeRemoved` adds the ones taken
+  // out (after them, oldest removal first) for screens that show history.
+  const loadHiringPlanInstancesInternal = async (jobId: string, includeRemoved = false): Promise<HiringPlanInstance[]> => {
+    let planQuery = supabase
       .from('job_hiring_stages')
-      .select('id, stage_id, position, custom_stage_name')
+      .select('id, stage_id, position, custom_stage_name, removed_at')
       .eq('job_id', jobId)
-      .order('position', { ascending: true })
+    if (!includeRemoved) planQuery = planQuery.is('removed_at', null)
+    const { data: planEntries, error: planError } = await planQuery.order('position', { ascending: true })
 
     if (planError) throw planError
     if (!planEntries || planEntries.length === 0) return []
@@ -57,7 +62,7 @@ export function useJobHiringPlan() {
       .map((e: any) => {
         const s = byId.get(e.stage_id)
         return s
-          ? { jhsId: e.id, stage: s as JobStage, position: e.position, customStageName: e.custom_stage_name }
+          ? { jhsId: e.id, stage: s as JobStage, position: e.position, customStageName: e.custom_stage_name, removedAt: e.removed_at ?? null }
           : null
       })
       .filter(Boolean) as HiringPlanInstance[]
@@ -66,10 +71,10 @@ export function useJobHiringPlan() {
   }
 
   /** `throwOnError`: throw instead of toasting and returning [] (so "couldn't load" isn't "no plan"). */
-  const loadHiringPlanInstances = useCallback(async (jobId: string, opts: { throwOnError?: boolean } = {}): Promise<HiringPlanInstance[]> => {
+  const loadHiringPlanInstances = useCallback(async (jobId: string, opts: { throwOnError?: boolean; includeRemoved?: boolean } = {}): Promise<HiringPlanInstance[]> => {
     setIsLoadingPlan(true)
     try {
-      return await loadHiringPlanInstancesInternal(jobId)
+      return await loadHiringPlanInstancesInternal(jobId, !!opts.includeRemoved)
     } catch (error) {
       console.error('Error loading hiring plan instances:', error)
       if (opts.throwOnError) throw error
@@ -108,10 +113,13 @@ export function useJobHiringPlan() {
       if (userError) throw userError
       const userId = userData.user?.id ?? null
 
+      // Only the stages in the plan: removed ones (kept for their history, at
+      // positions from 100000 up) are never reordered or taken out here.
       const { data: currentPlan, error: currentPlanError } = await supabase
         .from('job_hiring_stages')
         .select('id, stage_id, position')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .order('position', { ascending: true })
       if (currentPlanError) throw currentPlanError
 
@@ -200,11 +208,13 @@ export function useJobHiringPlan() {
           .from('job_hiring_stages')
           .delete()
           .eq('job_id', jobId)
+          .is('removed_at', null)
         if (delAllErr) throw delAllErr
       } else if (toDelete.length > 0) {
         // Old positions of the stages that stay, to find each removed stage's
         // neighbours as the plan was (the final list may add new stages).
         const keptOld = toKeep.map((k) => ({ jhsId: k.jhsId, pos: currentById.get(k.jhsId)?.position ?? 0 }))
+        const keptHistory = new Set<string>()
         for (const removed of toDelete) {
           const asked = opts.moveTo?.[removed.id]
           let targetJhsId: string | null = asked != null ? finalOrderedJhsIds[asked] ?? null : null
@@ -212,6 +222,18 @@ export function useJobHiringPlan() {
             const before = keptOld.filter((k) => k.pos < removed.position).sort((a, b) => b.pos - a.pos)[0]
             const after = keptOld.filter((k) => k.pos > removed.position).sort((a, b) => a.pos - b.pos)[0]
             targetJhsId = (before ?? after)?.jhsId ?? finalOrderedJhsIds[0] ?? null
+          }
+
+          // A stage with history (interviews, scorecards, candidates who passed
+          // through) leaves the plan and keeps it, under its own name
+          // (job_stage_remove, 2026-12-02); only one with none is erased.
+          const { data: hasHistory, error: histErr } = await supabase.rpc('job_stage_has_history', { _stage: removed.id })
+          if (histErr) throw histErr
+          if (hasHistory) {
+            const { error: remErr } = await supabase.rpc('job_stage_remove', { _stage: removed.id, _move_to: targetJhsId ?? undefined })
+            if (remErr) throw remErr
+            keptHistory.add(removed.id)
+            continue
           }
 
           if (targetJhsId) {
@@ -223,12 +245,14 @@ export function useJobHiringPlan() {
           }
         }
 
-        const removedIds = toDelete.map((r) => r.id)
-        const { error: delErr } = await supabase
-          .from('job_hiring_stages')
-          .delete()
-          .in('id', removedIds)
-        if (delErr) throw delErr
+        const removedIds = toDelete.map((r) => r.id).filter((id) => !keptHistory.has(id))
+        if (removedIds.length) {
+          const { error: delErr } = await supabase
+            .from('job_hiring_stages')
+            .delete()
+            .in('id', removedIds)
+          if (delErr) throw delErr
+        }
       }
 
       // Phase 4: the final order in one step (job_plan_order puts the default

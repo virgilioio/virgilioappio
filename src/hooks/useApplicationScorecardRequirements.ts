@@ -68,6 +68,7 @@ export function useApplicationScorecardRequirements(
         .from('job_hiring_stages')
         .select('id, position, require_scorecard')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .order('position', { ascending: true })
 
       const reached = (stageRows || []).filter((s: any) =>

@@ -228,6 +228,7 @@ async function handleStages(params: any, member: any, corsHeaders: Record<string
       )
     `)
     .eq('job_id', job_id)
+    .is('removed_at', null)
     .order('position');
 
   if (stagesError) {

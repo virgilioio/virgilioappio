@@ -3960,6 +3960,9 @@ export type Database = {
           interviewer_scheduling_mode: string
           job_id: string
           position: number
+          removed_at: string | null
+          removed_automations: string[] | null
+          removed_by: string | null
           require_scorecard: boolean
           scorecard_reminder_cadence: string
           scorecard_reminders_enabled: boolean
@@ -3979,6 +3982,9 @@ export type Database = {
           interviewer_scheduling_mode?: string
           job_id: string
           position: number
+          removed_at?: string | null
+          removed_automations?: string[] | null
+          removed_by?: string | null
           require_scorecard?: boolean
           scorecard_reminder_cadence?: string
           scorecard_reminders_enabled?: boolean
@@ -3998,6 +4004,9 @@ export type Database = {
           interviewer_scheduling_mode?: string
           job_id?: string
           position?: number
+          removed_at?: string | null
+          removed_automations?: string[] | null
+          removed_by?: string | null
           require_scorecard?: boolean
           scorecard_reminder_cadence?: string
           scorecard_reminders_enabled?: boolean
@@ -12620,6 +12629,12 @@ export type Database = {
       }
       job_digest_prepare: { Args: never; Returns: number }
       job_entry_stage: { Args: { p_job: string }; Returns: string }
+      job_stage_has_history: { Args: { _stage: string }; Returns: boolean }
+      job_stage_remove: {
+        Args: { _move_to?: string; _stage: string }
+        Returns: Json
+      }
+      job_stage_restore: { Args: { _stage: string }; Returns: undefined }
       job_file_job: { Args: { p_name: string }; Returns: string }
       job_has_active_posting: {
         Args: { job_id_param: string }

@@ -60,6 +60,7 @@ export function AutomationBuilderSheet({ open, onOpenChange, jobId, jhsId, stage
         .from('job_hiring_stages')
         .select('id, position, custom_stage_name, job_stages(stage_name)')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .order('position', { ascending: true });
       return (data || []).map((s: any) => ({ id: s.id, name: s.custom_stage_name || s.job_stages?.stage_name || 'Stage' }));
     },

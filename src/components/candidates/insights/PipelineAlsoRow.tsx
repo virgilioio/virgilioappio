@@ -18,7 +18,7 @@ export function PipelineAlsoRow({ jobId, candidateId, firstName }: { jobId: stri
     ;(async () => {
       const [{ data: assoc }, { data: stages }, { data: job }] = await Promise.all([
         supabase.from('job_candidate_associations').select('current_stage_id, status').eq('job_id', jobId).eq('candidate_id', candidateId).maybeSingle(),
-        supabase.from('job_hiring_stages').select('id, position, job_stages(stage_type)').eq('job_id', jobId).order('position'),
+        supabase.from('job_hiring_stages').select('id, position, job_stages(stage_type)').eq('job_id', jobId).is('removed_at', null).order('position'),
         supabase.from('jobs').select('organization_id, organizations(name)').eq('id', jobId).maybeSingle(),
       ])
       const recruiting = (stages ?? []).filter((s: any) => !NON_RECRUITING_STAGE_TYPES.has(String(s.job_stages?.stage_type ?? '')))

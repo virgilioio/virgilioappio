@@ -33,6 +33,7 @@ export function useJobStageCounts(jobId: string) {
         .from('job_hiring_stages')
         .select('id, position, custom_stage_name, job_stages(stage_name, stage_type)')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .order('position', { ascending: true })
       const { data: assocs } = await supabase
         .from('job_candidate_associations')

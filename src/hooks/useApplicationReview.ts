@@ -118,6 +118,7 @@ export function useApplicationReview(jobId: string) {
         .from('job_hiring_stages')
         .select('id, custom_stage_name, stage:job_stages!inner(stage_type, stage_name)')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .eq('job_stages.stage_type', 'application_review' as any)
 
       if (arError) throw arError
@@ -195,6 +196,7 @@ export function useApplicationReview(jobId: string) {
         .from('job_hiring_stages')
         .select('id, position, stage:job_stages!inner(stage_name, stage_type)')
         .eq('job_id', jobId)
+        .is('removed_at', null)
         .neq('job_stages.stage_type', 'application_review' as any)
         .order('position', { ascending: true })
 

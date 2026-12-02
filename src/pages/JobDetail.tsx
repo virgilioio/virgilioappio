@@ -694,6 +694,7 @@ export default function JobDetail() {
         .from('job_hiring_stages')
         .select('id, position, custom_stage_name, stage:job_stages(stage_type, stage_name)')
         .eq('job_id', id)
+        .is('removed_at', null)
       if (!error && data) {
         const m: Record<string, { type: string; name: string; position: number }> = {}
         ;(data as any[]).forEach((row: any) => {

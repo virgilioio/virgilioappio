@@ -48,7 +48,7 @@ Deno.serve(async (req) => {
     const clientName = (org as any)?.name || null;
     if (!ps.is_public || job.status !== "open") return json(200, { state: "unavailable", reason: job.status !== "open" ? "job_closed" : "off", brand, workspace_name: workspaceName, client_name: clientName, job_title: job.title ?? "" });
 
-    const { data: stageRows } = await supabase.from("job_hiring_stages").select("id, position, custom_stage_name, job_stages(stage_name, stage_type)").eq("job_id", job.id).order("position");
+    const { data: stageRows } = await supabase.from("job_hiring_stages").select("id, position, custom_stage_name, job_stages(stage_name, stage_type)").eq("job_id", job.id).is("removed_at", null).order("position");
     const stages = (stageRows ?? []).map((s: any, i: number) => ({ id: s.id, position: s.position ?? i, name: s.custom_stage_name || s.job_stages?.stage_name || "Stage", type: String(s.job_stages?.stage_type ?? "") }));
     const stageById = new Map(stages.map((s) => [s.id, s]));
     const recruiting = stages.filter((s) => !NON_RECRUITING.has(s.type));

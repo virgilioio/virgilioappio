@@ -34,6 +34,7 @@ export default function CandidateProfile() {
         .from('job_hiring_stages')
         .select('id, position, stage:job_stages(stage_type)')
         .eq('job_id', jobId!)
+        .is('removed_at', null)
       if (error) throw error
       type Row = { id: string; position: number | null; stage: { stage_type: string | null } | null }
       return ((data || []) as unknown as Row[]).map((r) => ({

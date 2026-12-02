@@ -282,6 +282,7 @@ export async function buildJobSnapshot(
     .from('job_hiring_stages')
     .select('id, position, custom_stage_name, stage_id, sla_days, job_stages:stage_id (id, stage_name, stage_type)')
     .eq('job_id', jobId)
+    .is('removed_at', null)
     .order('position', { ascending: true });
   if (hsErr) throw hsErr;
 

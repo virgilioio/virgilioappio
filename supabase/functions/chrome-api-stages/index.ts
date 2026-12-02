@@ -123,6 +123,7 @@ serve(async (req) => {
         )
       `)
       .eq('job_id', jobId)
+      .is('removed_at', null)
       .order('position');
 
     if (stagesError) {

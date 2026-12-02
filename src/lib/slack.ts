@@ -606,6 +606,7 @@ export function useJobStageOptions(jobId: string | null | undefined) {
         .from('job_hiring_stages')
         .select('stage_id, custom_stage_name, position, job_stages(stage_name)')
         .eq('job_id', jobId!)
+        .is('removed_at', null)
         .order('position')
       if (error) throw error
       const seen = new Set<string>()
