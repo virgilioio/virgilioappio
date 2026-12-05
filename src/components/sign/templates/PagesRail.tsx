@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { UseQueryResult } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -8,10 +7,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { loadTemplatePdf } from '@/lib/sign/pdf'
 import { pagesOf, type TplDoc, type TplField } from '@/lib/sign/templates'
+import { useWrittenPreview } from '@/lib/sign/written'
 
 /**
  * The Document step's page rail (Allan, 2026-10-18), under the Summary on the
- * right of both panes, in envelope order: the document written in Gio as it
+ * right of both panes, in envelope order: each document written in Gio as it
  * will print (its preview, refreshed a moment after typing stops; the last
  * pages stay up meanwhile), then each uploaded document with its fields.
  * A written page opens Preview at that page; an uploaded page opens the
@@ -111,9 +111,11 @@ export function PageThumb({
   )
 }
 
+/** A written document in the rail: its preview input, settled a moment after typing stops. */
 export interface WrittenRail {
+  id: string
   name: string
-  pdf: UseQueryResult<TplDoc>
+  input: Parameters<typeof useWrittenPreview>[0]
 }
 
 export function PagesRail({
@@ -125,13 +127,14 @@ export function PagesRail({
   onWritten,
   onUpload,
 }: {
-  written: WrittenRail | null
+  /** Every written document, in envelope order (they go out before the uploads). */
+  written: WrittenRail[]
   docs: TplDoc[]
   fields: TplField[]
   colorOf: (f: TplField) => string
-  /** The page in view: a written page, or an uploaded page by its global index. */
-  active: { kind: 'written' | 'upload'; page: number } | null
-  onWritten: (page: number) => void
+  /** The page in view: a written document's page, or an uploaded page by its global index. */
+  active: { kind: 'written'; id: string; page: number } | { kind: 'upload'; page: number } | null
+  onWritten: (id: string, page: number) => void
   onUpload: (gi: number) => void
 }) {
   const [closed, setClosed] = useState<Set<string>>(new Set())
@@ -143,37 +146,20 @@ export function PagesRail({
       return n
     })
   const pages = pagesOf(docs)
-  const pdf = written?.pdf
-  const count = pdf?.data?.page_count ?? 0
 
   return (
     <>
-      {written && (
-        <Section
-          id="written"
-          title={written.name.trim() || 'Untitled document'}
-          meta={pdf?.isFetching ? 'Updating…' : count ? plural(count, 'page') : pdf?.isError ? 'No preview' : 'Making the preview…'}
-          open={!closed.has('written')}
-          onOpenChange={toggle('written')}
-        >
-          {pdf?.data ? (
-            Array.from({ length: count }, (_, i) => (
-              <Thumb key={`${pdf.data!.id}-${i}`} n={i + 1} active={active?.kind === 'written' && active.page === i}>
-                <PageThumb doc={pdf.data!} index={i} fields={[]} colorOf={colorOf} active={active?.kind === 'written' && active.page === i} label={`Preview page ${i + 1} of ${written.name.trim() || 'the written document'}`} onOpen={() => onWritten(i)} />
-              </Thumb>
-            ))
-          ) : pdf?.isError ? (
-            <div className="flex flex-col items-center gap-2 py-2 text-center">
-              <p className="font-inter text-[11.5px] text-text-tertiary">The preview couldn’t be made.</p>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void pdf.refetch()}>
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <Skeleton className="mx-auto w-[164px] rounded-[4px]" style={{ aspectRatio: '612 / 792' }} />
-          )}
-        </Section>
-      )}
+      {written.map((w) => (
+        <WrittenSection
+          key={w.id}
+          w={w}
+          colorOf={colorOf}
+          activePage={active?.kind === 'written' && active.id === w.id ? active.page : null}
+          open={!closed.has(w.id)}
+          onOpenChange={toggle(w.id)}
+          onOpen={(page) => onWritten(w.id, page)}
+        />
+      ))}
       {docs.map((doc) => (
         <Section key={doc.id} id={doc.id} title={doc.name} meta={plural(doc.page_count, 'page')} open={!closed.has(doc.id)} onOpenChange={toggle(doc.id)}>
           {pages
@@ -194,6 +180,53 @@ export function PagesRail({
         </Section>
       ))}
     </>
+  )
+}
+
+/** One written document's pages, from its own preview (the last pages stay up while the next render comes). */
+function WrittenSection({
+  w,
+  colorOf,
+  activePage,
+  open,
+  onOpenChange,
+  onOpen,
+}: {
+  w: WrittenRail
+  colorOf: (f: TplField) => string
+  activePage: number | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onOpen: (page: number) => void
+}) {
+  const pdf = useWrittenPreview(w.input, { keep: true })
+  const count = pdf.data?.page_count ?? 0
+  const name = w.name.trim() || 'Untitled document'
+  return (
+    <Section
+      id={`written-${w.id}`}
+      title={name}
+      meta={pdf.isFetching ? 'Updating…' : count ? plural(count, 'page') : pdf.isError ? 'No preview' : 'Making the preview…'}
+      open={open}
+      onOpenChange={onOpenChange}
+    >
+      {pdf.data ? (
+        Array.from({ length: count }, (_, i) => (
+          <Thumb key={`${pdf.data!.id}-${i}`} n={i + 1} active={activePage === i}>
+            <PageThumb doc={pdf.data!} index={i} fields={[]} colorOf={colorOf} active={activePage === i} label={`Preview page ${i + 1} of ${name}`} onOpen={() => onOpen(i)} />
+          </Thumb>
+        ))
+      ) : pdf.isError ? (
+        <div className="flex flex-col items-center gap-2 py-2 text-center">
+          <p className="font-inter text-[11.5px] text-text-tertiary">The preview couldn’t be made.</p>
+          <Button type="button" variant="secondary" size="sm" onClick={() => void pdf.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <Skeleton className="mx-auto w-[164px] rounded-[4px]" style={{ aspectRatio: '612 / 792' }} />
+      )}
+    </Section>
   )
 }
 

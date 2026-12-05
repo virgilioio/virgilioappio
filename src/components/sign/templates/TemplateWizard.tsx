@@ -77,6 +77,8 @@ export function TemplateWizard({
   const qc = useQueryClient()
   const [d, setD] = useState<TplDraft | null>(init)
   const [step, setStep] = useState(0)
+  // The written document open on the Document step (Edit on the Info step picks it).
+  const [writtenId, setWrittenId] = useState<string | null>(null)
   // Steps opened so far: their problems show on the rail.
   const [seen, setSeen] = useState<Set<number>>(new Set([0]))
   const [dirty, setDirty] = useState(false)
@@ -264,10 +266,10 @@ export function TemplateWizard({
       }
     >
       {step === STEP.info && organizationId && (
-        <InfoStep d={d} set={set} tenantId={organizationId} envelope={envelope} onWrite={reachable(STEP.document) ? () => go(STEP.document) : undefined} />
+        <InfoStep d={d} set={set} tenantId={organizationId} envelope={envelope} onWrite={reachable(STEP.document) ? (id?: string) => { if (id) setWrittenId(id); go(STEP.document) } : undefined} />
       )}
       {step === STEP.signers && <RolesStep d={d} set={set} me={me} />}
-      {step === STEP.document && <DocumentStep d={e} set={set} />}
+      {step === STEP.document && <DocumentStep d={e} set={set} docId={writtenId} onDocId={setWrittenId} />}
       {step === STEP.message && <MessageStep d={d} set={set} />}
       {step === STEP.review && <ReviewStep d={e} go={go} />}
     </WizardSheet>

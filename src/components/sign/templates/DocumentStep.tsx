@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Check, ChevronDown, FilePen, Plus } from 'lucide-react'
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SegmentLayer, useSegmentLayer } from '@/components/ui/segmented'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { uid, useSampleValues, type TplDraft } from '@/lib/sign/templates'
-import { emptyContent, nextPosition, useWrittenPreview } from '@/lib/sign/written'
+import { blankWritten, writtenInOrder, type LexicalJson } from '@/lib/sign/written'
 import { FieldsEditor } from './FieldsEditor'
 import { WrittenPane } from './WrittenPane'
 import { formatUses, useWrittenTags, writtenPreviewInput } from './writtenTags'
@@ -20,13 +21,23 @@ export type PageFocus = { kind: 'written' | 'upload'; page: number; n: number }
  * them in envelope order. The written pane can show its Preview, filled in
  * with the latest offer on the linked form.
  */
-export function DocumentStep({ d, set }: { d: TplDraft; set: (fn: (d: TplDraft) => TplDraft) => void }) {
+export function DocumentStep({
+  d,
+  set,
+  docId,
+  onDocId,
+}: {
+  d: TplDraft
+  set: (fn: (d: TplDraft) => TplDraft) => void
+  /** The written document open here (the wizard keeps it, so Edit on the Info step can pick one). */
+  docId: string | null
+  onDocId: (id: string) => void
+}) {
   const hasWritten = d.use_written
   const hasUploads = d.use_uploads && d.docs.length > 0
   const both = hasWritten && hasUploads
   const [tab, setTab] = useState<'written' | 'uploads'>(hasWritten ? 'written' : 'uploads')
   const [view, setView] = useState<'edit' | 'preview'>('edit')
-  const [docId, setDocId] = useState<string | null>(null)
   const segRef = useSegmentLayer<HTMLDivElement>()
 
   useEffect(() => {
@@ -41,28 +52,48 @@ export function DocumentStep({ d, set }: { d: TplDraft; set: (fn: (d: TplDraft) 
     set((x) =>
       x.written.length
         ? x
-        : { ...x, written: [{ id: uid(), name: x.kind === 'candidate' ? 'Offer letter' : 'Agreement', position: nextPosition(x), content: emptyContent() }] },
+        : { ...x, written: [blankWritten(x, uid(), x.kind === 'candidate' ? 'Offer letter' : 'Agreement')] },
     )
   }, [none, set])
 
-  const doc = d.written.find((w) => w.id === docId) ?? d.written[0] ?? null
+  const docs = writtenInOrder(d)
+  const doc = docs.find((w) => w.id === docId) ?? docs[0] ?? null
+  // Another document written in Gio (2026-12-05): blank and unnamed, opened here to be named and written.
+  const writeAnother = () => {
+    const w = blankWritten(d, uid())
+    set((x) => ({ ...x, written: [...x.written, w] }))
+    onDocId(w.id)
+    setView('edit')
+  }
   const formId = d.kind === 'candidate' ? d.offer_form_id : null
-  const sampleQ = useSampleValues(formId, formatUses(doc?.content))
+  // Sample values for every format any written document uses (the rail previews them all).
+  const uses = useMemo(() => {
+    const all = new Map<string, [string, string]>()
+    for (const w of d.written) for (const u of formatUses(w.content)) all.set(u.join('|'), u)
+    return [...all.values()]
+  }, [d.written])
+  const sampleQ = useSampleValues(formId, uses)
   const sample = sampleQ.data ? { firstName: sampleQ.data.firstName, values: sampleQ.data.values } : null
   const previewLabel = sample ? `Preview with ${sample.firstName ? `${sample.firstName}’s` : 'the latest'} offer` : 'Preview'
 
-  // The page rail's written pages: the preview of what's written, a second after typing stops.
+  // The page rail's written pages: each document as it will print, a second after typing stops.
   const tags = useWrittenTags(d)
-  const [settled, setSettled] = useState(doc ? { name: doc.name, content: doc.content } : null)
+  type Snap = { id: string; name: string; content: LexicalJson }[]
+  const snap = (): Snap => docs.map((w) => ({ id: w.id, name: w.name, content: w.content }))
+  const [settled, setSettled] = useState<Snap>(snap)
   useEffect(() => {
-    const t = setTimeout(() => setSettled(doc ? { name: doc.name, content: doc.content } : null), 1000)
+    const t = setTimeout(() => setSettled(snap()), 1000)
     return () => clearTimeout(t)
-  }, [doc?.name, doc?.content]) // eslint-disable-line react-hooks/exhaustive-deps
-  const railPdf = useWrittenPreview(settled && hasWritten ? writtenPreviewInput(settled, d.roles, tags, sample) : null, { keep: true })
-  const written: WrittenRail | null = hasWritten && doc ? { name: doc.name, pdf: railPdf } : null
+  }, [d.written]) // eslint-disable-line react-hooks/exhaustive-deps
+  const written: WrittenRail[] = hasWritten
+    ? settled
+        .filter((w) => d.written.some((x) => x.id === w.id))
+        .map((w) => ({ id: w.id, name: docs.find((x) => x.id === w.id)?.name ?? w.name, input: writtenPreviewInput(w, d.roles, tags, sample) }))
+    : []
   const [focus, setFocus] = useState<PageFocus | null>(null)
   const [writtenPage, setWrittenPage] = useState<number | null>(null)
-  const openWritten = (page: number) => {
+  const openWritten = (id: string, page: number) => {
+    onDocId(id)
     setTab('written')
     setView('preview')
     setFocus((f) => ({ kind: 'written', page, n: (f?.n ?? 0) + 1 }))
@@ -79,32 +110,47 @@ export function DocumentStep({ d, set }: { d: TplDraft; set: (fn: (d: TplDraft) 
           <>
             <Tabs value={tab} onValueChange={(v) => setTab(v as 'written' | 'uploads')}>
               <TabsList>
-                <TabsTrigger value="written">1 · Written in Gio</TabsTrigger>
+                <TabsTrigger value="written">
+                  <span className="tabular-nums">1 · Written in Gio{docs.length > 1 ? ` (${docs.length})` : ''}</span>
+                </TabsTrigger>
                 <TabsTrigger value="uploads">
                   <span className="tabular-nums">2 · Uploaded ({d.docs.length})</span>
                 </TabsTrigger>
               </TabsList>
             </Tabs>
-            <p className="font-inter text-[12px] text-text-tertiary">Both go out in one envelope, in this order. Coverage counts fields from both.</p>
+            <p className="font-inter text-[12px] text-text-tertiary">All go out in one envelope, in this order. Coverage counts fields from both.</p>
           </>
         )}
         {tab === 'written' && doc && (
-          <div className="flex items-center gap-2">
-            {d.written.length > 1 && (
-              <Select value={doc.id} onValueChange={setDocId}>
-                <SelectTrigger className="h-8 w-[160px] text-[12.5px]" aria-label="Written document">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {d.written.map((w) => (
-                    <SelectItem key={w.id} value={w.id}>
-                      {w.name || 'Untitled document'}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
+          // Which written document is open, and New document (2026-12-05).
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Written document"
+                className="gio-pressable inline-flex h-8 max-w-[260px] items-center gap-1.5 rounded-lg border border-virgilio-border bg-white px-2.5 font-inter text-[12.5px] font-medium text-text-primary hover:bg-[#FAFAF7] data-[state=open]:bg-[#F1F0EC]"
+              >
+                <FilePen className="h-4 w-4 shrink-0 text-text-tertiary" aria-hidden />
+                <span className="truncate">{doc.name.trim() || 'Untitled document'}</span>
+                {docs.length > 1 && <span className="shrink-0 tabular-nums text-text-tertiary">{docs.findIndex((w) => w.id === doc.id) + 1} of {docs.length}</span>}
+                <ChevronDown className="h-4 w-4 shrink-0 text-text-tertiary" aria-hidden />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[272px]">
+              {docs.map((w) => (
+                <DropdownMenuItem key={w.id} onSelect={() => onDocId(w.id)}>
+                  <FilePen />
+                  <span className="truncate">{w.name.trim() || 'Untitled document'}</span>
+                  <span className="gio-mrow-check">{w.id === doc.id && <Check className="h-4 w-4" strokeWidth={2} aria-hidden />}</span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={d.docs.length + d.written.length >= 50} onSelect={writeAnother}>
+                <Plus />
+                <span className="truncate">New document</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         <span className="flex-1" />
         {tab === 'written' && doc && (
@@ -147,12 +193,13 @@ export function DocumentStep({ d, set }: { d: TplDraft; set: (fn: (d: TplDraft) 
       <div className="min-h-0 flex-1">
         {tab === 'written' && doc ? (
           <WrittenPane
+            key={doc.id}
             d={d}
             set={set}
             doc={doc}
             preview={view === 'preview'}
             sample={sample}
-            rail={{ written, active: view === 'preview' && writtenPage != null ? { kind: 'written', page: writtenPage } : null, onWritten: openWritten, onUpload: openUpload }}
+            rail={{ written, active: view === 'preview' && writtenPage != null ? { kind: 'written', id: doc.id, page: writtenPage } : null, onWritten: openWritten, onUpload: openUpload }}
             focus={focus?.kind === 'written' ? focus : null}
             onPage={setWrittenPage}
           />

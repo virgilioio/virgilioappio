@@ -159,6 +159,30 @@ export function removeWritten(d: TplDraft, id: string): TplDraft {
   return { ...d, written: (d.written ?? []).filter((w) => w.id !== id) }
 }
 
+/** The written documents in envelope order (they go out first, before the uploads). */
+export function writtenInOrder(d: Pick<TplDraft, 'written'>): TplWritten[] {
+  return [...(d.written ?? [])].sort((a, b) => a.position - b.position)
+}
+
+/** A blank written document after everything already there, named when it's opened (2026-12-05). */
+export function blankWritten(d: Pick<TplDraft, 'docs' | 'written'>, id: string, name = ''): TplWritten {
+  return { id, name, position: nextPosition(d), content: emptyContent() }
+}
+
+/** Swaps a written document with the one before (-1) or after (1) it among the written documents. */
+export function moveWritten(d: TplDraft, id: string, dir: -1 | 1): TplDraft {
+  const list = writtenInOrder(d)
+  const i = list.findIndex((w) => w.id === id)
+  const j = i + dir
+  if (i < 0 || j < 0 || j >= list.length) return d
+  const a = list[i]
+  const b = list[j]
+  return {
+    ...d,
+    written: d.written.map((w) => (w.id === a.id ? { ...w, position: b.position } : w.id === b.id ? { ...w, position: a.position } : w)),
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Preview                                                                    */
 /* ------------------------------------------------------------------------- */

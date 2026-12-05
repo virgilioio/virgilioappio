@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/supabaseClient', () => ({ supabase: {}, supabaseUrl: '', supabaseAnonKey: '' }))
 vi.mock('@/lib/sign/pdf', () => ({ loadTemplatePdf: vi.fn() }))
 
-import { docItems, emptyContent, remapRoles, signBlocks, type TplWritten } from '@/lib/sign/written'
+import { blankWritten, docItems, emptyContent, moveWritten, remapRoles, removeWritten, signBlocks, writtenInOrder, type TplWritten } from '@/lib/sign/written'
 import { STEP, duplicateDraft, effectiveDraft, isBlankWritten, moveItem, newDraft, stepIssue, templateIssues, usedTags, type TplDoc, type TplDraft } from '@/lib/sign/templates'
 
 const pdf = (id: string, pages: number, position: number): TplDoc => ({
@@ -117,5 +117,38 @@ describe('signing blocks and checks', () => {
   it('counts written tags and conditions as used', () => {
     const d = draft({ written: [written('w', 0, content({ type: 'paragraph', children: [{ type: 'placeholder', placeholderKey: 'job_title' }] }, { type: 'gio-if', key: 'relocation_bonus', op: 'yes', children: [] }))] })
     expect(usedTags(d).map((t) => t.data_key).sort()).toEqual(['job_title', 'relocation_bonus'])
+  })
+})
+
+describe('several documents written in Gio (2026-12-05)', () => {
+  const signed = () => content({ type: 'paragraph', children: [{ type: 'text', text: 'Hello' }] }, { type: 'gio-sign', roleId: 'r1', kind: 'signature' })
+
+  it('adds a blank, unnamed document after everything already there', () => {
+    const d = draft({ docs: [pdf('a', 1, 0)], written: [written('w1', 1)] })
+    const w = blankWritten(d, 'w2')
+    expect(w).toMatchObject({ id: 'w2', name: '', position: 2 })
+    expect(isBlankWritten(w.content)).toBe(true)
+  })
+
+  it('moves a written document among the written ones only', () => {
+    const d = draft({ use_written: true, use_uploads: true, docs: [pdf('a', 1, 1)], written: [written('w1', 0), written('w2', 2), written('w3', 3)] })
+    const down = moveWritten(d, 'w1', 1)
+    expect(writtenInOrder(down).map((w) => w.id)).toEqual(['w2', 'w1', 'w3'])
+    expect(down.docs[0].position).toBe(1)
+    expect(moveWritten(d, 'w1', -1)).toBe(d)
+    expect(moveWritten(d, 'w3', 1)).toBe(d)
+    // Saved: the written documents first, in their order, then the uploads.
+    expect(effectiveDraft(down).written.map((w) => [w.id, w.position])).toEqual([['w2', 0], ['w1', 1], ['w3', 2]])
+    expect(effectiveDraft(down).docs[0].position).toBe(3)
+  })
+
+  it('asks for every written document to be written and named', () => {
+    const one = draft({ use_written: true, use_uploads: false, written: [{ ...written('Offer', 0, signed()) }] })
+    expect(stepIssue(STEP.document, one)).toBeNull()
+    const two = { ...one, written: [...one.written, blankWritten(one, 'w2')] }
+    expect(stepIssue(STEP.document, two)).toBe('Write “Untitled document”, or remove it')
+    const named = { ...two, written: two.written.map((w) => (w.id === 'w2' ? { ...w, content: signed() } : w)) }
+    expect(templateIssues(named).map((i) => i.text)).toContain('Name every written document')
+    expect(stepIssue(STEP.document, removeWritten(two, 'w2'))).toBeNull()
   })
 })

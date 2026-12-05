@@ -60,9 +60,9 @@ export function FieldsEditor({
 }: {
   d: TplDraft
   set: (fn: (d: TplDraft) => TplDraft) => void
-  /** The written document's pages for the rail (with both sources). */
-  written: WrittenRail | null
-  onWritten: (page: number) => void
+  /** The written documents' pages for the rail (with both sources). */
+  written: WrittenRail[]
+  onWritten: (id: string, page: number) => void
   /** A page picked in the written pane's rail. */
   focus: PageFocus | null
 }) {

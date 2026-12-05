@@ -225,6 +225,8 @@ export function DocTitle({ value, onChange }: { value: string; onChange: (v: str
       rows={1}
       maxLength={200}
       placeholder="Untitled document"
+      // A new document opens with its name ready to type.
+      autoFocus={!value}
       aria-label="Document name"
       aria-invalid={!value.trim() || undefined}
       className="gio-written-title"

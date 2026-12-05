@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Building2, FilePen, FileText, IdCard, PenLine, Upload, UserRound, X, type LucideIcon } from 'lucide-react'
+import { ArrowDown, ArrowUp, Building2, FilePen, FileText, IdCard, MoreHorizontal, PenLine, Plus, Trash2, Upload, UserRound, X, type LucideIcon } from 'lucide-react'
 
 import { FormSection } from '@/components/references/FormSection'
 import { Input } from '@/components/ui/input'
@@ -7,12 +7,14 @@ import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { IconTip } from '@/components/ui/tooltip'
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { undoToast } from '@/lib/undoToast'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { prefersReducedMotion } from '@/lib/motion'
 import { inspectPdf, PdfProblem, primePdf, uploadTemplatePdf } from '@/lib/sign/pdf'
 import { APP_LABEL, removeDoc, uid, useOfferFormFieldCounts, useOfferForms, withKind, type SignApp, type TplDraft } from '@/lib/sign/templates'
-import { emptyContent, nextPosition, removeWritten, signBlocks, writtenKeys, type TplWritten } from '@/lib/sign/written'
+import { blankWritten, moveWritten, nextPosition, removeWritten, signBlocks, writtenInOrder, writtenKeys } from '@/lib/sign/written'
 import type { SignKind } from '@/lib/sign/api'
 import { Field, Seg } from './parts'
 
@@ -39,6 +41,8 @@ function shake(el: HTMLElement | null) {
  * Upload a document, either or both. Unticking keeps that source's content as
  * a draft until the template is saved; at least one stays ticked.
  */
+const docCountOf = (d: Pick<TplDraft, 'docs' | 'written'>) => d.docs.length + d.written.length
+
 export function InfoStep({
   d,
   set,
@@ -51,8 +55,8 @@ export function InfoStep({
   tenantId: string
   /** A one-off envelope: always General, so no type, app or description to pick. */
   envelope?: boolean
-  /** Opens the Document step, where the document is written; undefined while this step has a problem. */
-  onWrite?: () => void
+  /** Opens the Document step on a written document (by id); undefined while this step has a problem. */
+  onWrite?: (id?: string) => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const cards = useRef<Record<'written' | 'uploads', HTMLButtonElement | null>>({ written: null, uploads: null })
@@ -70,10 +74,23 @@ export function InfoStep({
   }
 
   const writeNew = () => {
-    const w: TplWritten = { id: uid(), name: d.kind === 'candidate' ? 'Offer letter' : 'Agreement', position: nextPosition(d), content: emptyContent() }
+    const w = blankWritten(d, uid(), d.kind === 'candidate' ? 'Offer letter' : 'Agreement')
     set((x) => (x.written.length ? x : { ...x, written: [w] }))
-    onWrite?.()
+    onWrite?.(w.id)
   }
+  // Another document written in Gio (2026-12-05): blank and unnamed, opened to be named and written.
+  const writeAnother = () => {
+    const w = blankWritten(d, uid())
+    set((x) => ({ ...x, written: [...x.written, w] }))
+    onWrite?.(w.id)
+  }
+  const removeOne = (id: string) => {
+    const w = d.written.find((x) => x.id === id)
+    if (!w) return
+    set((x) => removeWritten(x, id))
+    undoToast(`${w.name.trim() || 'Untitled document'} removed`, () => set((x) => (x.written.some((y) => y.id === w.id) ? x : { ...x, written: [...x.written, w] })))
+  }
+  const written = writtenInOrder(d)
 
   const addFiles = async (files: FileList | File[]) => {
     setProblem(null)
@@ -248,7 +265,7 @@ export function InfoStep({
         </div>
       </FormSection>
 
-      <FormSection title="Documents" subtitle="Pick one or both. With both, the written document comes first and the uploads follow, all in one envelope.">
+      <FormSection title="Documents" subtitle="Pick one or both. With both, the written documents come first and the uploads follow, all in one envelope.">
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <SourceCard
@@ -272,7 +289,7 @@ export function InfoStep({
           </div>
           <p className="font-inter text-[12px] text-text-tertiary">
             {d.use_written && d.use_uploads
-              ? 'Both on · write the agreement here and attach the uploaded files to the same envelope.'
+              ? 'Both on · write the documents here and attach the uploaded files to the same envelope.'
               : 'At least one is needed.'}
           </p>
 
@@ -280,33 +297,63 @@ export function InfoStep({
           <Collapsible open={d.use_written}>
             <CollapsibleContent>
               <ul className="flex flex-col divide-y divide-[#F0EFEA] rounded-xl border border-[#E7E8EE] bg-white">
-                {d.written.map((w) => {
+                {written.map((w, i) => {
                   const tags = writtenKeys(w.content).tags.length
                   const blocks = signBlocks(w.content).length
+                  const name = w.name.trim() || 'Untitled document'
                   return (
                     <FileRow
                       key={w.id}
                       icon={FilePen}
                       tint
-                      name={w.name}
+                      name={name}
                       meta={`Written in Gio · ${tags} field${tags === 1 ? '' : 's'} · ${blocks} signing block${blocks === 1 ? '' : 's'}`}
                       actions={
                         <>
-                          <Button variant="secondary" size="sm" icon={PenLine} disabled={!onWrite} onClick={onWrite}>
+                          <Button variant="secondary" size="sm" icon={PenLine} disabled={!onWrite} onClick={() => onWrite?.(w.id)}>
                             Edit
                           </Button>
-                          {d.written.length > 1 && (
-                            <IconTip label={`Remove ${w.name}`}>
-                              <Button variant="ghost" size="sm" iconOnly aria-label={`Remove ${w.name}`} onClick={() => set((x) => removeWritten(x, w.id))}>
-                                <X />
-                              </Button>
-                            </IconTip>
+                          {written.length > 1 && (
+                            <DropdownMenu>
+                              <IconTip label="Actions">
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="sm" iconOnly aria-label={`${name} actions`} className="data-[state=open]:bg-[#F1F0EC]">
+                                    <MoreHorizontal />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                              </IconTip>
+                              <DropdownMenuContent align="end" className="w-[272px]">
+                                <DropdownMenuItem disabled={i === 0} onSelect={() => set((x) => moveWritten(x, w.id, -1))}>
+                                  <ArrowUp />
+                                  <span className="truncate">Move up</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem disabled={i === written.length - 1} onSelect={() => set((x) => moveWritten(x, w.id, 1))}>
+                                  <ArrowDown />
+                                  <span className="truncate">Move down</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem data-danger onSelect={() => removeOne(w.id)}>
+                                  <Trash2 />
+                                  <span className="truncate">Remove document</span>
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           )}
                         </>
                       }
                     />
                   )
                 })}
+                {written.length > 0 && (
+                  <li className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                    <p className="min-w-0 flex-1 font-inter text-[12.5px] text-text-tertiary">
+                      {written.length > 1 ? 'They go out in this order, each as its own document.' : 'Need another agreement in the same envelope? Write it here too.'}
+                    </p>
+                    <Button variant="secondary" size="sm" icon={Plus} onClick={writeAnother} disabled={!onWrite || docCountOf(d) >= 50}>
+                      Write another document
+                    </Button>
+                  </li>
+                )}
                 {!d.written.length && (
                   <li className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                     <p className="min-w-0 flex-1 font-inter text-[12.5px] text-text-secondary">Nothing written yet.</p>

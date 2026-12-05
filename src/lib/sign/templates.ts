@@ -628,7 +628,7 @@ export interface TplIssue {
 
 /**
  * The template as it will be saved: only the ticked sources, the written
- * document first and the uploads after it, in one order. Placed fields all
+ * documents first and the uploads after them, in one order. Placed fields all
  * sit on uploaded pages, so they go with the uploads.
  */
 export function effectiveDraft(d: TplDraft): TplDraft {
@@ -685,10 +685,14 @@ export function templateIssues(draft: TplDraft): TplIssue[] {
   // Document
   if (draft.use_written && (!d.written.length || d.written.every((w) => isBlankWritten(w.content)))) {
     add(STEP.document, 'Write the document, or untick Write in Gio')
+  } else if (draft.use_written) {
+    // With several, each one is written: an empty one would go out as a blank page.
+    const blank = d.written.find((w) => isBlankWritten(w.content))
+    if (blank) add(STEP.document, `Write “${blank.name.trim() || 'Untitled document'}”, or remove it`)
   }
   const signing = new Set(d.roles.filter((r) => r.role !== 'cc').map((r) => r.id))
   // The document is named on the Document step, where it's written.
-  if (d.written.some((w) => !w.name.trim())) add(STEP.document, 'Name the written document')
+  if (d.written.some((w) => !w.name.trim())) add(STEP.document, d.written.length > 1 ? 'Name every written document' : 'Name the written document')
   const orphan = d.written.find((w) => {
     let bad = false
     walkWritten(w.content, (n) => {
@@ -801,7 +805,7 @@ export function useTemplates() {
  * sent keep their own copies and aren't affected.
  */
 export async function saveTemplate(draft: TplDraft, tenantId: string) {
-  // Only the ticked sources are saved; the written document goes first.
+  // Only the ticked sources are saved; the written documents go first.
   const d = normalizePositions(effectiveDraft(draft))
   const payload = {
     id: d.id,

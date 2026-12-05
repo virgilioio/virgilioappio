@@ -582,8 +582,8 @@ export function WrittenPane({
   doc: TplWritten
   preview: boolean
   sample: Sample | null
-  /** The page rail under the Summary (PagesRail): this document's pages, then the uploads. */
-  rail: { written: WrittenRail | null; active: { kind: 'written'; page: number } | null; onWritten: (page: number) => void; onUpload: (gi: number) => void }
+  /** The page rail under the Summary (PagesRail): every written document's pages, then the uploads. */
+  rail: { written: WrittenRail[]; active: { kind: 'written'; id: string; page: number } | null; onWritten: (id: string, page: number) => void; onUpload: (gi: number) => void }
   /** A page to show in the Preview (from the rail). */
   focus: PageFocus | null
   /** The Preview page in view, for the rail. */
