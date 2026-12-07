@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { REASON, recordReceived, sourceFor, sourceForNotes } from '../interviewTranscripts'
+import { REASON, quietLookup, recordReceived, sourceFor, sourceForNotes } from '../interviewTranscripts'
 import { PROBLEM_REASON } from '../fireflies'
 import { substantiveWords } from '../interviewNotes'
 
@@ -166,5 +166,62 @@ describe('sourceForNotes: finding a meeting that sent no recap', () => {
     const s = await sourceForNotes(db, booking, { text: '', kind: 'summary', provider: 'fireflies', firefliesId: null }, { apiKey: 'k', fetchImpl: f as any, lookup })
     expect(s).toMatchObject({ full: false, reason: REASON.notFound, text: '' })
     expect(f).toHaveBeenCalledTimes(2) // by attendee, then by time alone
+  })
+})
+
+describe('quietLookup (the sweep, 2026-12-07)', () => {
+  /** interview_transcripts as fakeDb keeps it, plus interview_notes_lookups patches. */
+  function twoTables(transcripts: Record<string, any> = {}) {
+    const notes: any[] = []
+    const t = fakeDb(transcripts)
+    const db = {
+      rows: t.rows,
+      notes,
+      from(table: string) {
+        if (table === 'interview_notes_lookups') {
+          let patch: any = null
+          const q: any = {
+            update: (p: any) => { patch = p; return q },
+            eq: () => { notes.push(patch); return Promise.resolve({ error: null }) },
+          }
+          return q
+        }
+        return t.from(table)
+      },
+    }
+    return db
+  }
+  const lookup = { start: '2026-12-07T16:00:00Z', end: '2026-12-07T16:30:00Z', emails: ['priya@example.com'], name: 'Priya Raman' }
+  const list = (rows: any[]) => vi.fn(async () => new Response(JSON.stringify({ data: { transcripts: rows } }), { status: 200 }))
+
+  it('goes on with the meeting Fireflies has, recorded on the lookup', async () => {
+    const db = twoTables()
+    const f = list([{ id: 'FF9', title: 'Recruiter Screening with Priya Raman', date: Date.parse(lookup.start) + 60_000, participants: ['priya@example.com'] }])
+    const r = await quietLookup(db, 'b1', lookup, 'k', f as any)
+    expect(r).toEqual({ go: true, firefliesId: 'FF9' })
+    expect(db.notes).toEqual([{ found: true, last_problem: null, fireflies_id: 'FF9' }])
+    expect(db.rows.size).toBe(0)
+  })
+
+  it('writes no notes row when Fireflies has nothing (a Read.ai recap can still come)', async () => {
+    const db = twoTables()
+    const r = await quietLookup(db, 'b1', lookup, 'k', list([]) as any)
+    expect(r).toEqual({ go: false, problem: 'not_found' })
+    expect(db.rows.size).toBe(0)
+    expect(db.notes[0]).toMatchObject({ found: false, last_problem: 'not_found' })
+  })
+
+  it('stops when notes already arrived, and without a key asks nobody', async () => {
+    const f = list([])
+    expect(await quietLookup(twoTables({ b1: { booking_id: 'b1' } }), 'b1', lookup, 'k', f as any)).toEqual({ go: false, problem: 'already_has_notes' })
+    expect(await quietLookup(twoTables(), 'b1', lookup, '', f as any)).toEqual({ go: false, problem: 'no_key' })
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('then fetches the transcript under that meeting id, as if the recap had named it', async () => {
+    const db = twoTables()
+    const s = await sourceForNotes(db, booking, { text: '', kind: 'summary', provider: 'fireflies', firefliesId: 'FF1' }, { apiKey: 'k', fetchImpl: ok() as any })
+    expect(s.full).toBe(true)
+    expect(db.rows.get('b1')).toMatchObject({ source: 'fireflies_api', external_id: 'FF1', status: 'ready' })
   })
 })

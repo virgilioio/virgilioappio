@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { callLength, clock, firefliesUrl, notesStatusView, orderCriteria, parseRecommendation, transcriptTurns, turnAt, type NotesStatusRow } from '../interviewNotes'
+import { callLength, clock, firefliesUrl, NOTES_MISSING_AFTER_MIN, notesMissing, notesStatusView, orderCriteria, parseRecommendation, transcriptTurns, turnAt, type NotesStatusRow } from '../interviewNotes'
 
 const row = (over: Partial<NotesStatusRow>): NotesStatusRow => ({
   booking_id: 'b1', status: 'drafted', status_reason: null, status_at: new Date().toISOString(),
@@ -85,5 +85,20 @@ describe('the transcript', () => {
     expect(firefliesUrl('01FAKEMEETING00000000TEST01')).toBe('https://app.fireflies.ai/view/01FAKEMEETING00000000TEST01')
     expect(firefliesUrl('x/../y')).toBeNull()
     expect(firefliesUrl(null)).toBeNull()
+  })
+})
+
+describe('notesMissing (2026-12-07)', () => {
+  const end = '2026-12-07T16:30:00Z'
+  const at = (min: number) => Date.parse(end) + min * 60_000
+  const b = { scheduled_end: end, status: 'confirmed', transcript_ingest_email: 'int_abc12345@ingest.gogio.io' }
+  it('offers Fireflies once the interview has been over for a while with nothing in', () => {
+    expect(notesMissing(b, null, at(5))).toBe(false)
+    expect(notesMissing(b, null, at(NOTES_MISSING_AFTER_MIN))).toBe(true)
+  })
+  it('not once something arrived, nor for cancelled or simple bookings', () => {
+    expect(notesMissing(b, { status: 'drafted' } as any, at(60))).toBe(false)
+    expect(notesMissing({ ...b, status: 'cancelled' }, null, at(60))).toBe(false)
+    expect(notesMissing({ ...b, transcript_ingest_email: null }, null, at(60))).toBe(false)
   })
 })

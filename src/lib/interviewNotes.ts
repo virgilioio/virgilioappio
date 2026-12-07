@@ -373,6 +373,26 @@ export async function retryInterviewNotes(bookingId: string): Promise<void> {
 export interface MyStageInterview {
   bookingId: string
   row: NotesStatusRow | null
+  /**
+   * The interview ended a while ago and nothing came from the note-taker (2026-12-07):
+   * the row offers "Get notes from Fireflies" (interview_notes_retry, which looks the
+   * meeting up in Fireflies). The sweep tries the same by itself, 30 minutes, 2 hours
+   * and 6 hours after the end.
+   */
+  missing: boolean
+}
+
+/** Minutes after an interview's end before the row says nothing came in. */
+export const NOTES_MISSING_AFTER_MIN = 15
+
+export function notesMissing(
+  b: { scheduled_end?: string | null; status?: string | null; transcript_ingest_email?: string | null },
+  row: NotesStatusRow | null,
+  now = Date.now(),
+): boolean {
+  if (row || b.status !== 'confirmed' || !b.transcript_ingest_email || !b.scheduled_end) return false
+  const end = Date.parse(b.scheduled_end)
+  return Number.isFinite(end) && now - end >= NOTES_MISSING_AFTER_MIN * 60_000
 }
 
 /**
@@ -389,17 +409,27 @@ export function useMyInterviewNotes(associationId: string | null | undefined, us
     queryFn: async (): Promise<Record<string, MyStageInterview>> => {
       const { data, error } = await supabase
         .from('scheduled_bookings')
-        .select(`id, job_hiring_stage_id, scheduled_start, interview_transcripts(${STATUS_COLUMNS})`)
+        .select(`id, job_hiring_stage_id, scheduled_start, scheduled_end, status, transcript_ingest_email, interview_transcripts(${STATUS_COLUMNS})`)
         .eq('job_candidate_association_id', associationId!)
         .eq('interviewer_id', userId!)
         .order('scheduled_start', { ascending: false })
         .limit(50)
       if (error) throw error
       const out: Record<string, MyStageInterview> = {}
-      for (const b of (data ?? []) as Array<{ id: string; job_hiring_stage_id: string | null; interview_transcripts: unknown }>) {
-        if (!b.job_hiring_stage_id || out[b.job_hiring_stage_id]) continue
+      type BookingRow = {
+        id: string
+        job_hiring_stage_id: string | null
+        scheduled_end: string | null
+        status: string | null
+        transcript_ingest_email: string | null
+        interview_transcripts: unknown
+      }
+      for (const b of (data ?? []) as BookingRow[]) {
+        // Cancelled interviews don't count; the latest held one per stage does.
+        if (!b.job_hiring_stage_id || out[b.job_hiring_stage_id] || b.status === 'cancelled') continue
         const t = Array.isArray(b.interview_transcripts) ? b.interview_transcripts[0] : b.interview_transcripts
-        out[b.job_hiring_stage_id] = { bookingId: b.id, row: (t as NotesStatusRow | null | undefined) ?? null }
+        const row = (t as NotesStatusRow | null | undefined) ?? null
+        out[b.job_hiring_stage_id] = { bookingId: b.id, row, missing: notesMissing(b, row) }
       }
       return out
     },

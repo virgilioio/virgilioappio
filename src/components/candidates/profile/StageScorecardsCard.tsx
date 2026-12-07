@@ -127,24 +127,36 @@ export function StageScorecardsCard({
       )
     }
     if (draft) return <span className="truncate text-[#5B21B6]">{draftLine(draft)}</span>
+    const action = (bookingId: string, label: string) =>
+      onRetryNotes && (
+        <>
+          <span aria-hidden="true" className="text-[#B5B9C4]">·</span>
+          <button
+            type="button"
+            onClick={() => void retry(bookingId)}
+            disabled={retryingBooking === bookingId}
+            className="gio-pressable inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium text-[#5B21B6] underline-offset-2 hover:underline disabled:opacity-60"
+          >
+            {retryingBooking === bookingId && <span className="gio-spinner gio-spinner-current h-3 w-3" aria-hidden="true" />}
+            {label}
+          </button>
+        </>
+      )
     if (notes && view && (view.tone === 'problem' || view.tone === 'note')) {
       return (
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span className={view.tone === 'problem' ? 'truncate text-[#B91C1C]' : 'truncate'}>{view.text}</span>
-          {view.retry && onRetryNotes && (
-            <>
-              <span aria-hidden="true" className="text-[#B5B9C4]">·</span>
-              <button
-                type="button"
-                onClick={() => void retry(notes.bookingId)}
-                disabled={retryingBooking === notes.bookingId}
-                className="gio-pressable inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium text-[#5B21B6] underline-offset-2 hover:underline disabled:opacity-60"
-              >
-                {retryingBooking === notes.bookingId && <span className="gio-spinner gio-spinner-current h-3 w-3" aria-hidden="true" />}
-                {view.retry}
-              </button>
-            </>
-          )}
+          {view.retry && action(notes.bookingId, view.retry)}
+        </span>
+      )
+    }
+    // The interview is over and nothing came from the note-taker (2026-12-07): Gio
+    // looks for it in Fireflies by itself; this asks now.
+    if (notes && !notes.row && notes.missing) {
+      return (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="truncate">No interview notes came in</span>
+          {action(notes.bookingId, 'Get notes from Fireflies')}
         </span>
       )
     }

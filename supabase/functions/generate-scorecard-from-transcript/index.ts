@@ -8,7 +8,7 @@ import { formatEmailList } from "../_shared/emailTemplate.ts";
 import { openaiFetch } from '../_shared/openaiFetch.ts';
 import { AI_MODELS } from '../_shared/aiModels.ts';
 import { cleanInboundText, scorecardLink, tooLittleToDraft, type SourceKind } from '../_shared/interviewNotes.ts';
-import { REASON, setStatus, sourceForNotes } from '../_shared/interviewTranscripts.ts';
+import { REASON, quietLookup, setStatus, sourceForNotes } from '../_shared/interviewTranscripts.ts';
 import {
   NOTES_RULES,
   answerRows,
@@ -62,7 +62,10 @@ serve(async (req) => {
     (!!internal && req.headers.get('x-internal-secret') === internal);
   if (!allowed) return json({ error: 'Not allowed' }, 401);
 
-  let body: { booking_id?: string; find?: boolean } = {};
+  // find: true looks the interview up in Fireflies when no recap named it (Retry);
+  // 'quiet' does the same for the sweep (interview_notes_lookup_sweep) but writes
+  // nothing unless Fireflies has the meeting.
+  let body: { booking_id?: string; find?: boolean | 'quiet' } = {};
   try {
     body = await req.json();
   } catch {
@@ -73,7 +76,8 @@ serve(async (req) => {
   // Drafting takes a minute or two (a whole interview, a reasoning model): answer at
   // once and keep working, so no caller times out. interview_transcripts.status says
   // where it got to.
-  const work = draft(supabaseUrl, supabaseServiceKey, body.booking_id, body.find === true);
+  const quiet = body.find === 'quiet';
+  const work = draft(supabaseUrl, supabaseServiceKey, body.booking_id, body.find === true || quiet, quiet);
   // @ts-ignore EdgeRuntime is provided by the Supabase edge runtime
   if (typeof EdgeRuntime !== 'undefined' && EdgeRuntime?.waitUntil) {
     // @ts-ignore
@@ -83,7 +87,7 @@ serve(async (req) => {
   return await work;
 });
 
-async function draft(supabaseUrl: string, supabaseServiceKey: string, booking_id: string, find: boolean): Promise<Response> {
+async function draft(supabaseUrl: string, supabaseServiceKey: string, booking_id: string, find: boolean, quiet = false): Promise<Response> {
   const frontendUrl = Deno.env.get('FRONTEND_URL') || 'https://app.gogio.io';
   const supabase = createClient(supabaseUrl, supabaseServiceKey);
   let drafting = false;
@@ -183,21 +187,32 @@ async function draft(supabaseUrl: string, supabaseServiceKey: string, booking_id
     // meeting id, Gio looks the interview up in Fireflies by time and the candidate's
     // email (step 4); otherwise the recap's summary, saying why.
     const candidateEmails = [booking.candidate_email, booking.candidate?.email].filter(Boolean) as string[];
+    const lookup = provider === 'fireflies' && booking.scheduled_start
+      ? {
+          start: booking.scheduled_start,
+          end: booking.scheduled_end || booking.scheduled_start,
+          emails: [...new Set(candidateEmails)],
+          name: booking.candidate?.candidate_name || booking.candidate_name,
+        }
+      : null;
+    const apiKey = Deno.env.get('FIREFLIES_API_KEY');
+    if (quiet) {
+      // The sweep: nothing reached the ingest address. Only go on when Fireflies has
+      // the meeting; otherwise leave no trace (2026-12-07).
+      if (booking.transcript_raw) return json({ status: 'skipped', reason: 'recap_received', booking_id });
+      const looked = await quietLookup(supabase, booking_id, lookup, apiKey);
+      if (!looked.go) {
+        console.log('[generate-scorecard] Quiet lookup found nothing for', booking_id, looked.problem);
+        return json({ status: 'not_found', reason: looked.problem, booking_id });
+      }
+      firefliesId = looked.firefliesId;
+      provider = 'fireflies';
+    }
     const source = await sourceForNotes(
       supabase,
       { id: booking.id, tenant_id: booking.tenant_id },
       { text: sourceText, kind: sourceKind, provider, firefliesId },
-      {
-        apiKey: Deno.env.get('FIREFLIES_API_KEY'),
-        lookup: provider === 'fireflies' && booking.scheduled_start
-          ? {
-              start: booking.scheduled_start,
-              end: booking.scheduled_end || booking.scheduled_start,
-              emails: [...new Set(candidateEmails)],
-              name: booking.candidate?.candidate_name || booking.candidate_name,
-            }
-          : null,
-      },
+      { apiKey, lookup },
     );
     if (!source.full && !source.text.trim()) {
       // Nothing reached Gio and Fireflies has nothing for this interview: no draft.

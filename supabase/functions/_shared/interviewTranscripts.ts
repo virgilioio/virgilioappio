@@ -107,6 +107,48 @@ export async function setStatus(
   if (error) console.error('[interview_transcripts] status', status, 'failed:', error.message)
 }
 
+/**
+ * The sweep's lookup (2026-12-07): no recap reached the ingest address, so look for
+ * the interview in Fireflies before writing anything. Found: its meeting id, and the
+ * run goes on as if the recap had named it. Not found (or no key, or Fireflies
+ * refused): nothing is written to interview_transcripts, so a recap that comes later
+ * (Read.ai's arrive a day or more after) still lands as it does today. What Fireflies
+ * answered is kept on interview_notes_lookups.
+ */
+export async function quietLookup(
+  db: Db,
+  bookingId: string,
+  lookup: MeetingLookup | null,
+  apiKey: string | null | undefined,
+  fetchImpl?: typeof fetch,
+): Promise<{ go: true; firefliesId: string } | { go: false; problem: string }> {
+  const note = async (patch: Record<string, unknown>) => {
+    const { error } = await db.from('interview_notes_lookups').update(patch).eq('booking_id', bookingId)
+    if (error) console.error('[interview_notes_lookups] update failed:', error.message)
+  }
+  const { data: existing } = await db
+    .from('interview_transcripts')
+    .select('booking_id')
+    .eq('booking_id', bookingId)
+    .maybeSingle()
+  if (existing) return { go: false, problem: 'already_has_notes' }
+  if (!apiKey) {
+    await note({ found: false, last_problem: 'no_key' })
+    return { go: false, problem: 'no_key' }
+  }
+  if (!lookup) {
+    await note({ found: false, last_problem: 'no_lookup' })
+    return { go: false, problem: 'no_lookup' }
+  }
+  const found = await findFirefliesMeeting(lookup, apiKey, fetchImpl)
+  if (!found.ok) {
+    await note({ found: false, last_problem: found.problem })
+    return { go: false, problem: found.problem }
+  }
+  await note({ found: true, last_problem: null, fireflies_id: found.id })
+  return { go: true, firefliesId: found.id }
+}
+
 export interface SourceForNotes {
   text: string
   kind: SourceKind
