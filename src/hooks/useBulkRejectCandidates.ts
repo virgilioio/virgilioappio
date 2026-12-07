@@ -4,7 +4,7 @@ import { refreshQueue } from '@/lib/queueRefresh';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
-import { renderTemplate, buildPlaceholderData } from '@/utils/templateUtils';
+import { rejectionScheduleIds, rejectionSendBody } from '@/lib/rejectionEmail';
 
 export interface BulkRejectInput {
   associationIds: string[];
@@ -53,13 +53,6 @@ export function useBulkRejectCandidates() {
       if (!associations || associations.length === 0) {
         throw new Error('No valid associations found');
       }
-
-      // Fetch sender profile for placeholder resolution
-      const { data: senderProfile } = await supabase
-        .from('profiles')
-        .select('first_name, last_name, email, title, phone, linkedin_url')
-        .eq('user_id', user?.id)
-        .single();
 
       const results = await Promise.allSettled(
         associations.map(async (assoc, index) => {
@@ -111,37 +104,9 @@ export function useBulkRejectCandidates() {
 
             // Handle email if enabled
             if (sendEmail && emailData && candidate.email) {
-              // Build placeholder data using the utility function
-              const placeholderData = buildPlaceholderData({
-                candidate: {
-                  candidate_name: candidate.candidate_name,
-                  email: candidate.email,
-                  phone: candidate.phone,
-                  location_city: candidate.location_city,
-                  location_state: candidate.location_state,
-                  location_country: candidate.location_country,
-                },
-                job: {
-                  title: job.title,
-                  department: job.department,
-                  location: job.location,
-                },
-                sender: {
-                  first_name: (senderProfile as any)?.first_name,
-                  last_name: (senderProfile as any)?.last_name,
-                  email: (senderProfile as any)?.email,
-                  title: (senderProfile as any)?.title,
-                  phone: (senderProfile as any)?.phone,
-                  linkedin_url: (senderProfile as any)?.linkedin_url,
-                },
-                organizationName: job.tenant?.name,
-                departmentName: job.organization?.name,
-                clientName: job.organization?.name,
-              });
-
-              // Resolve placeholders using the robust rendering function
-              const resolvedSubject = renderTemplate(emailData.subject, placeholderData);
-              const resolvedBody = renderTemplate(emailData.bodyHtml, placeholderData);
+              // The template as written: send-user-email fills it for this candidate,
+              // job, stage and application (src/lib/rejectionEmail.ts).
+              const ids = { candidateId: candidate.id, jobId: job.id, stageId: assoc.current_stage_id, associationId: assoc.id };
 
               if (scheduleFor) {
                 // Schedule the email with contextual booking link data
@@ -154,12 +119,9 @@ export function useBulkRejectCandidates() {
                     email_type: 'rejection',
                     from_email: emailData.fromEmail,
                     to_emails: [candidate.email],
-                    subject: resolvedSubject,
-                    body_html: resolvedBody,
-                    candidate_id: candidate.id,
-                    job_id: job.id,
-                    association_id: assoc.id,
-                    jhs_id: assoc.current_stage_id, // For contextual booking links
+                    subject: emailData.subject,
+                    body_html: emailData.bodyHtml,
+                    ...rejectionScheduleIds(ids),
                     rejection_reason_id: rejectionReasonId,
                     created_by: user?.id,
                     status: 'pending',
@@ -169,17 +131,7 @@ export function useBulkRejectCandidates() {
               } else {
                 // Send immediately via edge function with contextual booking link data
                 const { error: sendError } = await supabase.functions.invoke('send-user-email', {
-                  body: {
-                    from_email: emailData.fromEmail,
-                    to: [candidate.email],
-                    subject: resolvedSubject,
-                    body_html: resolvedBody,
-                    body_text: resolvedBody.replace(/<[^>]*>/g, ''),
-                    candidate_id: candidate.id,
-                    job_id: job.id,
-                    jhs_id: assoc.current_stage_id,
-                    association_id: assoc.id,
-                  },
+                  body: rejectionSendBody({ fromEmail: emailData.fromEmail, to: [candidate.email], subject: emailData.subject, bodyHtml: emailData.bodyHtml, ...ids }),
                 });
 
                 if (sendError) throw sendError;

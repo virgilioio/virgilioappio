@@ -4,6 +4,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSendEmail, SendEmailRequest } from '@/hooks/useSendEmail';
 import { toast } from 'sonner';
+import { rejectionScheduleIds, rejectionSendBody } from '@/lib/rejectionEmail';
 
 export interface RejectCandidateInput {
   associationId: string;
@@ -33,7 +34,7 @@ export function useRejectCandidate() {
       // Get tenant_id from the association's job
       const { data: association, error: assocError } = await supabase
         .from('job_candidate_associations')
-        .select('job_id, candidate_id, job:jobs!inner(tenant_id, organization_id)')
+        .select('job_id, candidate_id, current_stage_id, job:jobs!inner(tenant_id, organization_id)')
         .eq('id', associationId)
         .single();
 
@@ -92,6 +93,14 @@ export function useRejectCandidate() {
       // Handle email — failures here should not block UI progression
       let emailError: string | null = null;
       if (sendEmail && emailData) {
+        // The template as written, with the stage and the application, so send-user-email
+        // fills {{stage.name}} and the stage's booking link (src/lib/rejectionEmail.ts).
+        const ids = {
+          candidateId: emailData.candidateId ?? association.candidate_id,
+          jobId: emailData.jobId ?? association.job_id,
+          stageId: (association as { current_stage_id?: string | null }).current_stage_id ?? null,
+          associationId,
+        };
         try {
           if (scheduleFor) {
             // Schedule the email for later
@@ -106,9 +115,7 @@ export function useRejectCandidate() {
                 to_emails: emailData.toEmails,
                 subject: emailData.subject,
                 body_html: emailData.bodyHtml,
-                candidate_id: emailData.candidateId,
-                job_id: emailData.jobId,
-                association_id: associationId,
+                ...rejectionScheduleIds(ids),
                 rejection_reason_id: rejectionReasonId,
                 created_by: user?.id,
                 status: 'pending',
@@ -119,15 +126,13 @@ export function useRejectCandidate() {
             }
           } else {
             // Send immediately
-            const request: SendEmailRequest = {
-              from_email: emailData.fromEmail,
+            const request: SendEmailRequest = rejectionSendBody({
+              fromEmail: emailData.fromEmail,
               to: emailData.toEmails,
               subject: emailData.subject,
-              body_html: emailData.bodyHtml,
-              body_text: emailData.bodyHtml.replace(/<[^>]*>/g, ''),
-              candidate_id: emailData.candidateId,
-              job_id: emailData.jobId,
-            };
+              bodyHtml: emailData.bodyHtml,
+              ...ids,
+            });
 
             await sendEmailMutation.mutateAsync(request);
 
