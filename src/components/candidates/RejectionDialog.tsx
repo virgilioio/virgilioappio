@@ -19,6 +19,9 @@ import { supabase } from '@/integrations/supabase/client';
 import { Progress } from '@/components/ui/progress';
 import { Button } from '@/components/ui/button';
 import { DateTimePickerVirgilio } from '@/components/ui/datetime-picker-virgilio';
+import { SegmentLayer, useSegmentLayer } from '@/components/ui/segmented';
+import { useRejectPreviewPeople } from '@/lib/reviewEmail';
+import { RejectionEmailPreview } from './RejectionEmailPreview';
 
 interface RejectionDialogProps {
   open: boolean;
@@ -103,6 +106,8 @@ export function RejectionDialog({
   const [subjectHtml, setSubjectHtml] = useState('');
   const [bodyHtml, setBodyHtml] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('__none__');
+  // Edit · Preview over the subject and message (2026-12-07): the email as it arrives.
+  const [preview, setPreview] = useState(false);
 
   const [sendOption, setSendOption] = useState<'now' | 'later'>('now');
   const [preset, setPreset] = useState<SchedulePreset>('tomorrow');
@@ -174,8 +179,17 @@ export function RejectionDialog({
       setCustomDateTime('');
       setSendOption('now');
       setPreset('tomorrow');
+      setPreview(false);
     }
   }, [open, candidateEmail]);
+
+  const previewPeople = useRejectPreviewPeople({
+    // Bulk always reads them, so the footer counts only people with an email address.
+    enabled: open && sendEmail && (preview || isBulk),
+    associationId,
+    jobId,
+    candidateIds: isBulk ? candidateIds : undefined,
+  });
 
   useEffect(() => {
     if (activeIdentities.length > 0 && !fromEmail) {
@@ -298,6 +312,11 @@ export function RejectionDialog({
     ? ` ${upcoming} upcoming interview${upcoming === 1 ? ' is' : 's are'} cancelled and everyone on ${upcoming === 1 ? 'it' : 'them'} is emailed.`
     : '';
   const shownNames = bulkNames.slice(0, 3);
+  // The bulk send skips anyone without an email address.
+  const emailable = previewPeople.data ? previewPeople.data.filter((p) => p.email).length : candidateCount;
+  const bulkEmailLine = emailable === 0
+    ? 'Nobody selected has an email address'
+    : `${emailable} personalized ${emailable === 1 ? 'email' : 'emails'} will be sent`;
   const moreNames = candidateCount - shownNames.length;
 
   return (
@@ -639,6 +658,25 @@ export function RejectionDialog({
                         )}
                       </div>
 
+                      {/* Edit · Preview: the editors, or the email as it arrives */}
+                      <div className="flex items-center justify-between" style={{ marginBottom: -6 }}>
+                        <span className="font-poppins" style={{ fontSize: 12, fontWeight: 600, color: '#1F2230' }}>Email</span>
+                        <EditPreviewSwitch preview={preview} onChange={setPreview} />
+                      </div>
+                      {preview ? (
+                        <RejectionEmailPreview
+                          subject={convertHtmlToPlaceholders(subjectHtml)}
+                          body={convertHtmlToPlaceholders(bodyHtml)}
+                          fromEmail={fromEmail}
+                          toEmail={toEmail}
+                          jobId={jobId}
+                          people={previewPeople.data ?? []}
+                          loading={previewPeople.isPending && previewPeople.fetchStatus !== 'idle'}
+                          failed={previewPeople.isError}
+                          bulk={isBulk}
+                        />
+                      ) : (
+                        <>
                       {/* Subject */}
                       <div>
                         <FieldLabel>Subject</FieldLabel>
@@ -659,6 +697,8 @@ export function RejectionDialog({
                           minHeight="124px"
                         />
                       </div>
+                        </>
+                      )}
 
                       {/* When to send */}
                       <div>
@@ -739,7 +779,7 @@ export function RejectionDialog({
           <div className="flex items-center gap-1.5 flex-1 min-w-0 font-inter" style={{ fontSize: 11.5, color: '#8B8F9E' }}>
             {sendEmail ? <Mail size={12} /> : <EyeOff size={12} />}
             <span className="truncate">
-              {sendEmail ? (isBulk ? `${candidateCount} personalized emails will be sent` : 'Candidate will be emailed') : (isBulk ? "Candidates won't be notified" : "Candidate won't be notified")}
+              {sendEmail ? (isBulk ? bulkEmailLine : 'Candidate will be emailed') : (isBulk ? "Candidates won't be notified" : "Candidate won't be notified")}
             </span>
           </div>
           <Button
@@ -775,6 +815,44 @@ export function RejectionDialog({
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  );
+}
+
+/** Edit · Preview over the email (2026-12-07): one layer slides between them (§14). */
+function EditPreviewSwitch({ preview, onChange }: { preview: boolean; onChange: (v: boolean) => void }) {
+  const segRef = useSegmentLayer<HTMLDivElement>();
+  return (
+    <div ref={segRef} role="radiogroup" aria-label="Email view" className="gio-seg inline-flex" style={{ gap: 2, padding: 3, background: '#ECEAE2', borderRadius: 9 }}>
+      {([['Edit', false], ['Preview', true]] as const).map(([label, value]) => {
+        const active = preview === value;
+        return (
+          <button
+            key={label}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-seg-option
+            data-active={active || undefined}
+            onClick={() => onChange(value)}
+            className="font-inter"
+            style={{
+              padding: '4px 12px',
+              borderRadius: 7,
+              border: 'none',
+              fontSize: 12,
+              fontWeight: 500,
+              color: active ? '#1F2230' : '#5A6072',
+              background: 'transparent',
+              transition: 'color var(--dur-hover) ease',
+              cursor: 'pointer',
+            }}
+          >
+            {label}
+          </button>
+        );
+      })}
+      <SegmentLayer fill="#fff" shadow="0 1px 2px rgba(13,13,9,.12)" />
+    </div>
   );
 }
 

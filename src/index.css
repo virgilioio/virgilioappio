@@ -2433,6 +2433,17 @@ html.gio-strip-anim.gio-strip-closing .gio-strip-follow { transition-duration: v
   line-height: 1.45;
 }
 
+/* A variable only the server fills when the email goes out (a booking link), in the Reject dialog's preview (2026-12-07). */
+.gio-var-later {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #F1F0EC;
+  color: #5A6072;
+  font-size: 0.92em;
+  line-height: 1.45;
+}
+
 /* A Gio Fit score that just came in flashes once (GioFitScore, 2026-11-08); not with reduced motion. */
 @media (prefers-reduced-motion: reduce) {
   .gio-fit-flash::after { animation: none; }

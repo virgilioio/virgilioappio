@@ -156,18 +156,92 @@ export function variableName(key: string): string {
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /**
- * The preview: values filled in, an empty one shown as an amber chip with its name
- * (`.gio-var-empty`), and the names of the empty ones once each, in order.
+ * Keys only the server can fill, when the email goes out: a booking link is minted
+ * per candidate by send-user-email. The Reject dialog's preview marks them
+ * "filled when sent" (`.gio-var-later`) instead of empty (2026-12-07).
  */
-export function previewReviewEmail(text: string, values: Record<string, string>, html: boolean) {
+export const FILLED_WHEN_SENT = ['stage.booking_link', 'sender.booking_link', 'scheduling.link'] as const
+
+/**
+ * The preview: values filled in, an empty one shown as an amber chip with its name
+ * (`.gio-var-empty`), and the names of the empty ones once each, in order. Keys in
+ * `later` (FILLED_WHEN_SENT) show as a grey chip instead, listed apart.
+ */
+export function previewReviewEmail(text: string, values: Record<string, string>, html: boolean, later: readonly string[] = []) {
   const empty: string[] = []
+  const pending: string[] = []
   const out = (text || '').replace(/&nbsp;/g, ' ').replace(KEY, (_m, raw: string) => {
     const key = raw.trim()
     const value = values[key]
     if (value) return html ? esc(value) : value
     const label = variableName(key)
+    if (later.includes(key)) {
+      if (!pending.includes(label)) pending.push(label)
+      return html ? `<span class="gio-var-later">${esc(label)}</span>` : `\u0001${label}\u0001`
+    }
     if (!empty.includes(label)) empty.push(label)
     return html ? `<span class="gio-var-empty">${esc(label)}</span>` : `\u0000${label}\u0000`
   })
-  return { out, empty }
+  return { out, empty, pending }
+}
+
+/** One person the Reject dialog's preview can show the email for (2026-12-07). */
+export interface RejectPreviewPerson extends ReviewEmailCandidate {
+  associationId: string
+  stageName: string
+}
+
+type PreviewRow = {
+  id: string
+  candidate_id: string
+  candidates: { candidate_name: string | null; email: string | null; phone: string | null; location_city: string | null; location_state: string | null; location_country: string | null } | null
+  job_hiring_stages: { custom_stage_name?: string | null; job_stages: { stage_name: string | null } | null } | null
+}
+
+/** A row as the preview reads it; the stage named as send-user-email names it. */
+export function previewPerson(row: PreviewRow): RejectPreviewPerson {
+  const c = row.candidates
+  const s = row.job_hiring_stages
+  return {
+    associationId: row.id,
+    candidateName: c?.candidate_name?.trim() || 'Unnamed candidate',
+    email: c?.email?.trim() || null,
+    phone: c?.phone ?? null,
+    locationCity: c?.location_city ?? null,
+    locationState: c?.location_state ?? null,
+    locationCountry: c?.location_country ?? null,
+    stageName: s?.custom_stage_name || s?.job_stages?.stage_name || '',
+  }
+}
+
+/**
+ * The people the Reject dialog is about to email, in the order they were picked: one
+ * application, or the selection on a job (those still in it, as the bulk send reads them).
+ */
+export function useRejectPreviewPeople(opts: { enabled: boolean; associationId?: string; jobId?: string; candidateIds?: string[] }) {
+  const { enabled, associationId, jobId, candidateIds = [] } = opts
+  const bulk = candidateIds.length > 0
+  return useQuery({
+    queryKey: ['reject-preview-people', bulk ? jobId : associationId, bulk ? [...candidateIds].sort().join(',') : null],
+    enabled: enabled && (bulk ? !!jobId : !!associationId),
+    staleTime: 60_000,
+    queryFn: async (): Promise<RejectPreviewPerson[]> => {
+      let q = supabase
+        .from('job_candidate_associations')
+        .select(`
+          id, candidate_id,
+          candidates(candidate_name, email, phone, location_city, location_state, location_country),
+          job_hiring_stages!job_candidate_associations_current_stage_id_fkey(custom_stage_name, job_stages(stage_name))
+        `)
+      q = bulk
+        ? q.eq('job_id', jobId!).in('candidate_id', candidateIds).not('status', 'eq', 'rejected').not('status', 'eq', 'hired')
+        : q.eq('id', associationId!)
+      const { data, error } = await q
+      if (error) throw error
+      const rows = (data ?? []) as unknown as PreviewRow[]
+      const order = new Map(candidateIds.map((id, i) => [id, i]))
+      rows.sort((a, b) => (order.get(a.candidate_id) ?? 0) - (order.get(b.candidate_id) ?? 0))
+      return rows.map(previewPerson)
+    },
+  })
 }
