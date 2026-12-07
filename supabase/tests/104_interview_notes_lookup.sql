@@ -7,13 +7,13 @@ declare
   r text := '';
   first_run integer;
   second_run integer;
-  harvey uuid := 'a4f75fde-8e0e-46b1-9c54-061fbbd21a74';
+  one_booking uuid := 'a4f75fde-8e0e-46b1-9c54-061fbbd21a74';
 begin
   first_run := public.interview_notes_lookup_sweep(interval '25 days', 100);
   second_run := public.interview_notes_lookup_sweep(interval '25 days', 100);
   r := 'first=' || first_run                                                      -- the missed interviews
     || ' second=' || second_run                                                   -- 0: 20 minutes apart
-    || ' harvey=' || coalesce((select attempts::text from public.interview_notes_lookups where booking_id = harvey), 'none')  -- 1
+    || ' one_booking=' || coalesce((select attempts::text from public.interview_notes_lookups where booking_id = one_booking), 'none')  -- 1
     || ' with_notes=' || (select count(*) from public.interview_notes_lookups l
                            join public.interview_transcripts t on t.booking_id = l.booking_id)::text  -- 0
     || ' submitted=' || (select count(*) from public.interview_notes_lookups l
