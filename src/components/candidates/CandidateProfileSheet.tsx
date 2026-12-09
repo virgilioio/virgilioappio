@@ -1625,6 +1625,18 @@ const stageHasAutomation = useMemo(() => {
   }
 
 
+  // After Find contact details saved something: the candidate row and the
+  // work history it may have added (a phone can follow a few minutes later).
+  const reloadCandidateDetails = async () => {
+    if (!candidateId) return
+    const [{ data }, weRes] = await Promise.all([
+      supabase.from('candidates').select('*').eq('id', candidateId).single(),
+      supabase.from('candidate_work_experience').select('*').eq('candidate_id', candidateId).order('start_date', { ascending: false }),
+    ])
+    if (data) setCandidate(data)
+    if (weRes.data) setWorkExperience(weRes.data as CandidateWorkExperience[])
+  }
+
   // The Job overview's details (contact, links, files, tags): the right column from lg,
   // and the last card of the phone Overview, where that column is hidden.
   const renderJobDetails = () => {
@@ -1645,6 +1657,7 @@ const stageHasAutomation = useMemo(() => {
                                  whatsAppEnabled={whatsAppEnabled}
                                  onWhatsAppClick={handleWhatsAppClick}
                                  onEdit={canEditCandidates ? () => setEditOpen(true) : undefined}
+                                 onContactDetailsFound={() => void reloadCandidateDetails()}
                                  tagsSlot={
                                    (independentCandidateId || candidateId) ? (
                                      <CandidateTagsBlock

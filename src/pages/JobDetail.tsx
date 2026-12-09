@@ -90,7 +90,10 @@ export default function JobDetail() {
   const location = useLocation()
   const { user, userType } = useAuth()
   const permissions = usePermissions()
-  const { isHiringManagerOnJob, isInterviewerOnJob, isRecruiterOnJob } = useJobRole(id)
+  const { isHiringManagerOnJob, isInterviewerOnJob, isRecruiterOnJob, jobRole } = useJobRole(id)
+  // Find contact details spends credits: admins and this job's Recruiter or Sourcer (contact_lookup_allowed).
+  const canFindContacts = permissions.isAdmin || permissions.isWorkspaceOwner || permissions.isPlatformAdmin
+    || jobRole === 'recruiter' || jobRole === 'sourcer'
   const isRestrictedViewer = (isHiringManagerOnJob || isInterviewerOnJob) && !permissions.isAdmin && !permissions.isWorkspaceOwner && !permissions.isPlatformAdmin
   const isMobile = useIsMobile()
   
@@ -1446,6 +1449,7 @@ export default function JobDetail() {
                             onTransferred: ({ transferred }) =>
                               setSelectedCandidateIds((ids) => ids.filter((x) => !transferred.includes(x))),
                             onChanged: () => setPipelineRefresh((v) => v + 1),
+                            canFindContacts,
                           }),
                         ]}
                       />
@@ -1504,6 +1508,7 @@ export default function JobDetail() {
                           ? ({ transferred }) => setSelectedCandidateIds((ids) => ids.filter((x) => !transferred.includes(x)))
                           : undefined,
                         onChanged: () => setPipelineRefresh((v) => v + 1),
+                        canFindContacts,
                       }),
                     }}
                   />

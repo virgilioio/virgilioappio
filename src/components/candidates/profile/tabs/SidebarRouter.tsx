@@ -32,6 +32,7 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { formatSalaryExpectation } from '@/lib/candidateHelpers'
 import type { EmailStats } from '@/hooks/useCandidateActivity'
+import { FindContactDetails } from '../FindContactDetails'
 
 /* ------------------------------------------------------------------ */
 /* Shared building blocks                                              */
@@ -145,6 +146,8 @@ export interface JobOverviewSidebarProps {
   onEdit?: () => void
   /** Tags block (rescued from the removed Overview tab), rendered after Details. */
   tagsSlot?: ReactNode
+  /** Reload after Find contact details saved something (the row shows only to who may spend credits). */
+  onContactDetailsFound?: () => void
 }
 export function JobOverviewSidebar(p: JobOverviewSidebarProps) {
   const comp = formatSalaryExpectation(p.candidate as any)
@@ -197,6 +200,13 @@ export function JobOverviewSidebar(p: JobOverviewSidebarProps) {
               />
             )
           })()}
+          {p.onContactDetailsFound && p.candidate?.id && (
+            <FindContactDetails
+              candidate={p.candidate}
+              name={p.candidate?.candidate_name || 'this candidate'}
+              onFound={p.onContactDetailsFound}
+            />
+          )}
           <MetaRow icon={DollarSign} label="Salary expectation" value={comp} />
           <MetaRow icon={Inbox} label="Source" value={p.source ?? '—'} />
           <MetaRow icon={Calendar} label="Applied" value={appliedValue} />

@@ -35,6 +35,7 @@ import { WhatsAppIcon } from '@/components/icons/WhatsAppIcon'
 import { buildWhatsAppUrl } from '@/utils/phoneUtils'
 import { ProfileSummaryCard } from '@/components/candidates/profile/ProfileSummaryCard'
 import { DataSourcesBlock } from '@/components/candidates/profile/DataSourcesBlock'
+import { FindContactDetails } from '@/components/candidates/profile/FindContactDetails'
 import { ProfileSummaryMarkdown } from '@/components/candidates/ProfileSummaryMarkdown'
 import type { CandidateWorkExperience } from '@/components/candidates/CandidateWorkExperience'
 import { experienceSummary, unionExperienceMonths } from '@/lib/experience/groupExperience'
@@ -369,6 +370,15 @@ export default function IndependentCandidateProfile() {
                 </button>
               ) : undefined
             }
+          />
+          <FindContactDetails
+            candidate={candidate as any}
+            name={(candidate as any).candidate_name || 'this candidate'}
+            onFound={() => {
+              queryClient.invalidateQueries({ queryKey: ['independent-candidate', candidate.id] })
+              queryClient.invalidateQueries({ queryKey: ['independent-candidates'] })
+              setProfileDataKey((k) => k + 1)
+            }}
           />
           <MetaRow icon={DollarSign} label="Salary expectation" value={salary || null} />
           <MetaRow icon={Info} label="Source" value={candidate.source || null} />

@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowRightLeft, Briefcase, Copy, Download, Mail, RefreshCw, Tag, UserX } from 'lucide-react'
+import { ArrowRight, ArrowRightLeft, Briefcase, Copy, Download, Mail, RefreshCw, Tag, UserSearch, UserX } from 'lucide-react'
 import { downloadCsv } from '@/lib/csv'
 import type { SelectionAction } from '@/components/shared/SelectionBar'
 import { AddToJobPopover } from '@/components/candidates/bulk/AddToJobPopover'
@@ -11,6 +11,11 @@ import { toast } from '@/hooks/use-toast'
 import type { PipelineAssociation } from '@/hooks/usePipelineActions'
 import { stageColor } from './pipelineVisuals'
 import { rescoreCandidates } from '@/lib/fitRescore'
+import { confirmDialog } from '@/components/ui/confirm-dialog'
+import {
+  bulkLookupToast, CONFIRM_ABOVE, findContactDetails, lookupState, mergeLookups, PER_REQUEST,
+  type LookupResponse,
+} from '@/lib/contactDetails'
 
 export type JobStageMap = Record<string, { type: string; name: string; position: number }>
 
@@ -36,12 +41,14 @@ export interface JobBulkMenuOptions {
   onTransferred?: (result: BulkTransferResult) => void
   /** After a change made from a panel (added to a job, tagged). */
   onChanged?: () => void
+  /** Admins and the job's Recruiter or Sourcer: the menu offers "Find contact details". */
+  canFindContacts?: boolean
 }
 
 /**
  * The ⋯ rows of a job's selection bar, shared by the Recruiting board and the
  * flat sections: Email, Move to stage ›, Add to another job, Transfer to another
- * job, Add tag, Re-score Gio Fit, Copy email addresses, Export as CSV, then Reject
+ * job, Add tag, Re-score Gio Fit, Find contact details, Copy email addresses, Export as CSV, then Reject
  * last (§19). Rows are offered only when the caller passes their handler.
  */
 export function jobBulkMenu(o: JobBulkMenuOptions): SelectionAction[] {
@@ -140,6 +147,15 @@ export function jobBulkMenu(o: JobBulkMenuOptions): SelectionAction[] {
     slot: 'overflow',
     onClick: () => void rescoreCandidates(selected.map((a) => a.id)),
   })
+  if (o.canFindContacts) {
+    rows.push({
+      id: 'find-contacts',
+      label: 'Find contact details',
+      icon: UserSearch,
+      slot: 'overflow',
+      onClick: () => void findContactsBulk(o.candidateIds, o.onChanged),
+    })
+  }
   rows.push({
     id: 'copy-emails',
     label: 'Copy email addresses',
@@ -241,4 +257,69 @@ async function exportCsv(o: JobBulkMenuOptions) {
   })
   downloadCsv(o.jobTitle || 'Candidates', header, lines)
   toast({ title: `${plural(o.candidateIds.length, 'candidate')} exported` })
+}
+
+interface LookupRow {
+  id: string
+  linkedin_url: string | null
+  apollo_id: string | null
+  apollo_collected_at: string | null
+  phone: string | null
+}
+
+/**
+ * Find contact details for a selection (2026-12-09): only people with a
+ * LinkedIn link who haven't been looked up, asking first above 25, in turns
+ * of 100; one summary toast. Never the phone (it costs 9 credits a person).
+ */
+async function findContactsBulk(ids: string[], onChanged?: () => void) {
+  let rows: LookupRow[]
+  try {
+    const wanted = new Set(ids)
+    rows = (await inChunks<LookupRow>(ids, async (chunk) => {
+      const { data, error } = await supabase
+        .from('candidates')
+        .select('id, linkedin_url, apollo_id, apollo_collected_at, phone')
+        .in('id', chunk)
+      if (error) throw error
+      return (data || []) as LookupRow[]
+    })).filter((r) => wanted.has(r.id))
+  } catch {
+    toast({ title: "Couldn't load the selected candidates", variant: 'destructive' })
+    return
+  }
+  const todo = rows.filter((r) => lookupState(r) === 'details').map((r) => r.id)
+  const skipped = ids.length - todo.length
+  if (todo.length === 0) {
+    toast({
+      title: ids.length === 1 ? 'Nothing to look up for this candidate' : 'Nothing to look up for these candidates',
+      description: 'They were already looked up or have no LinkedIn link.',
+    })
+    return
+  }
+  if (todo.length > CONFIRM_ABOVE) {
+    const ok = await confirmDialog({
+      title: `Find contact details for ${plural(todo.length, 'candidate')}?`,
+      description: `Uses up to ${plural(todo.length, 'credit')}, one for each person found.` +
+        (skipped ? ` ${plural(skipped, 'candidate')} already looked up or without a LinkedIn link ${skipped === 1 ? 'is' : 'are'} left out.` : ''),
+      confirmLabel: `Find for ${todo.length.toLocaleString('en-US')}`,
+    })
+    if (!ok) return
+  }
+  const progress = toast({ title: `Finding contact details for ${plural(todo.length, 'candidate')}…`, duration: Infinity })
+  let total: LookupResponse = {}
+  for (let i = 0; i < todo.length; i += PER_REQUEST) {
+    let res: LookupResponse
+    try {
+      res = await findContactDetails(todo.slice(i, i + PER_REQUEST))
+    } catch {
+      res = { error_code: 'FAILED' }
+    }
+    total = mergeLookups(total, res)
+    // Out of credits, not allowed, or the lookup failed: the rest would go the same way.
+    if (res.error_code) break
+  }
+  const t = bulkLookupToast(total, todo.length)
+  progress.update({ title: t.title, description: t.description, variant: t.tone === 'error' ? 'destructive' : undefined, duration: 6000 })
+  if ((total.enriched_count ?? 0) > 0) onChanged?.()
 }
