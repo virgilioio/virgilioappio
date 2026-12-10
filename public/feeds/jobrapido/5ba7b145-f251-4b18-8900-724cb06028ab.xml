@@ -2,7 +2,7 @@
 <source>
   <publisher>GoGio</publisher>
   <publisherurl>https://app.gogio.io</publisherurl>
-  <lastbuilddate>2026-12-09T02:38:37.560Z</lastbuilddate>
+  <lastbuilddate>2026-12-10T06:53:46.655Z</lastbuilddate>
   
   <job>
     <referencenumber>aaa342c2-744d-45be-aa00-c7d939eca9c7</referencenumber>
@@ -89,7 +89,7 @@
     
     
     <country><![CDATA[Colombia]]></country>
-    <dateposted>2026-11-09T20:53:39.741Z</dateposted>
+    <dateposted>2026-12-09T20:53:39.741Z</dateposted>
     <url><![CDATA[https://app.gogio.io/careers/virgilio/customer-support-ohq5u3?source=jobrapido]]></url>
     <description><![CDATA[<h2>About Lamex Foods Group</h2>
 <p>Lamex Foods Group is one of the world&#39;s largest privately owned frozen and chilled food importers and exporters. With over 45 years of history and an annual revenue of $2 billion, the Lamex network spans 23 offices across 21 countries. The Lamex Foods Inc. division stands as the group&#39;s largest entity, facilitating sales to more than 100 countries worldwide. Driven by a global trading philosophy, the company leverages its scale and expertise to connect suppliers and customers across complex international markets, ensuring high-quality food products reach their destinations efficiently.</p>
@@ -147,6 +147,12 @@
     <jobtype><![CDATA[Full time]]></jobtype>
     <isremote>yes</isremote>
     
+    <salary>
+      <currency>USD</currency>
+      <period>year</period>
+      <min>130000</min>
+      <max>150000</max>
+    </salary>
     
   </job>
 
@@ -165,6 +171,12 @@
     <jobtype><![CDATA[Full time]]></jobtype>
     <isremote>yes</isremote>
     
+    <salary>
+      <currency>USD</currency>
+      <period>year</period>
+      <min>130000</min>
+      <max>150000</max>
+    </salary>
     
   </job>
 
