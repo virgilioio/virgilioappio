@@ -251,7 +251,7 @@ export function getSectionConfig(section: PSSection, h: PSHandlers): PSSectionCo
       },
       empty: {
         title: 'Nobody hired yet',
-        body: 'Accepted offers move here with their onboarding checklist attached.',
+        body: 'Accepted offers move here. Virgilio’s own hires are set up in Gio Academy.',
       },
     }
   }

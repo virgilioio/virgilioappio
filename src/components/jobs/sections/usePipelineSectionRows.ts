@@ -2,6 +2,7 @@ import { formatOfferValue } from '@/lib/offerValues'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '@/integrations/supabase/client'
+import { academySetupStatus, type AcademyHireRow } from '@/lib/academyHire'
 import { PS_AMBER, PS_GREEN, PS_PURPLE, PS_RUST, PS_TEAL, PS_TERTIARY } from './psAtoms'
 import { PS_STATUS_ICONS, type PSRowData, type PSSection } from './pipelineSectionConfigs'
 
@@ -58,7 +59,7 @@ export interface SectionSource {
 
 /**
  * Joins the candidate rows with everything the four flat sections need:
- * owners, offers, onboarding checklists, rejection reasons and the furthest
+ * owners, offers, the setup plan in Gio Academy, rejection reasons and the furthest
  * stage reached. Nothing is invented — missing data renders as an em dash.
  */
 export function usePipelineSectionRows({
@@ -143,32 +144,38 @@ export function usePipelineSectionRows({
     return m
   }, [offers])
 
-  // Onboarding checklists (hired section) — discrete steps, x of y.
-  const { data: onboarding } = useQuery({
-    queryKey: ['ps-onboarding', assocIds.join(',')],
+  // Setup in Gio Academy (hired section, 2026-12-14): the job's academy_hires rows, read
+  // under RLS, and whether the job is Virgilio's own (a client's hire has no plan there).
+  const { data: academyRows } = useQuery({
+    queryKey: ['ps-academy', jobId, assocIds.join(',')],
     queryFn: async () => {
       if (!assocIds.length) return []
-      const { data } = await supabase
-        .from('onboarding_tasks')
-        .select('application_id, done, label')
-        .in('application_id', assocIds)
+      const { data, error } = await supabase
+        .from('academy_hires')
+        .select('association_id, sent_at, joined_at, employee_code, setup_done, setup_total, setup_next')
+        .in('association_id', assocIds)
+      if (error) throw error
       return data || []
     },
     enabled: section === 'hired' && assocIds.length > 0,
-    staleTime: 60 * 1000,
+    staleTime: 30 * 1000,
+  })
+  const { data: jobInternal } = useQuery({
+    queryKey: ['job-internal', jobId],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('job_is_internal', { _job_id: jobId })
+      if (error) throw error
+      return data === true
+    },
+    enabled: section === 'hired' && !!jobId,
+    staleTime: 5 * 60 * 1000,
   })
 
-  const onboardingByAssoc = useMemo(() => {
-    const m = new Map<string, { done: number; total: number; pending: string[] }>()
-    for (const t of (onboarding as any[]) || []) {
-      const cur = m.get(t.application_id) || { done: 0, total: 0, pending: [] as string[] }
-      cur.total += 1
-      if (t.done) cur.done += 1
-      else if (t.label) cur.pending.push(t.label)
-      m.set(t.application_id, cur)
-    }
+  const academyByAssoc = useMemo(() => {
+    const m = new Map<string, AcademyHireRow>()
+    for (const r of (academyRows as (AcademyHireRow & { association_id: string })[]) || []) m.set(r.association_id, r)
     return m
-  }, [onboarding])
+  }, [academyRows])
 
   // Rejection reasons (rejected section).
   const reasonIds = useMemo(
@@ -319,28 +326,16 @@ export function usePipelineSectionRows({
 
       if (section === 'hired') {
         const offer = offerByCandidate.get(c.id)
-        const ob = a.id ? onboardingByAssoc.get(a.id) : undefined
+        const setup = academySetupStatus(jobInternal === true, a.id ? academyByAssoc.get(a.id) : undefined)
         const owner = a.hired_by ? ownerById.get(a.hired_by) : a.added_by ? ownerById.get(a.added_by) : undefined
-        const status: PSRowData['status'] = !ob || ob.total === 0
+        const status: PSRowData['status'] = setup
           ? {
-              label: 'Onboarding · not started',
-              icon: PS_STATUS_ICONS.loader,
-              color: PS_AMBER,
-              note: 'No checklist attached yet',
+              label: setup.label,
+              icon: setup.done ? PS_STATUS_ICONS.check : PS_STATUS_ICONS.loader,
+              color: setup.tone === 'green' ? PS_GREEN : PS_AMBER,
+              note: setup.note,
             }
-          : ob.done === ob.total
-            ? {
-                label: 'Ready to start',
-                icon: PS_STATUS_ICONS.check,
-                color: PS_GREEN,
-                note: `All ${ob.total} steps complete`,
-              }
-            : {
-                label: `Onboarding · ${ob.done} of ${ob.total}`,
-                icon: PS_STATUS_ICONS.loader,
-                color: PS_AMBER,
-                note: ob.pending.length ? `${ob.pending.slice(0, 2).join(' · ')} pending` : null,
-              }
+          : null
         return {
           ...base,
           acceptedLabel: shortDate(a.hired_at || a.updated_at),
@@ -406,7 +401,8 @@ export function usePipelineSectionRows({
     assocByCandidate,
     ownerById,
     offerByCandidate,
-    onboardingByAssoc,
+    academyByAssoc,
+    jobInternal,
     reasonById,
     reachedByAssoc,
     stageMap,
