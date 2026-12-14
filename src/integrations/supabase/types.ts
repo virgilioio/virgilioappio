@@ -193,6 +193,10 @@ export type Database = {
           sent_at: string
           sent_by: string | null
           sent_count: number
+          setup_at: string | null
+          setup_done: number | null
+          setup_next: string | null
+          setup_total: number | null
           tenant_id: string
         }
         ComputedFields: never
@@ -209,6 +213,10 @@ export type Database = {
           sent_at?: string
           sent_by?: string | null
           sent_count?: number
+          setup_at?: string | null
+          setup_done?: number | null
+          setup_next?: string | null
+          setup_total?: number | null
           tenant_id: string
         }
         Update: {
@@ -224,6 +232,10 @@ export type Database = {
           sent_at?: string
           sent_by?: string | null
           sent_count?: number
+          setup_at?: string | null
+          setup_done?: number | null
+          setup_next?: string | null
+          setup_total?: number | null
           tenant_id?: string
         }
         Relationships: [
@@ -12116,6 +12128,7 @@ export type Database = {
       _tenant_id_root: { Args: { _tenant_id: string }; Returns: string }
       aba_routing_valid: { Args: { _r: string }; Returns: boolean }
       academy_hire_joined: { Args: { _payload: Json }; Returns: Json }
+      academy_hire_setup_progress: { Args: { _payload: Json }; Returns: Json }
       academy_hire_view: { Args: { _association_id: string }; Returns: Json }
       academy_send_hire: { Args: { _association_id: string }; Returns: Json }
       accept_invitation: {
