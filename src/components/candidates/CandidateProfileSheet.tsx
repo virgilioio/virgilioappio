@@ -2299,9 +2299,12 @@ const stageHasAutomation = useMemo(() => {
                     {/* Onboarding Tab */}
                     {activeTab === 'onboarding' && associationId && (
                       <OnboardingTab
-                        applicationId={associationId}
+                        view={academyHire.data}
+                        loading={academyHire.isPending}
                         startDate={hiredDetails?.startDate || null}
                         firstName={candidate?.first_name}
+                        onSend={academyHire.data?.canSend && !academyHire.data.sentAt ? () => void handleSendToAcademy() : undefined}
+                        sending={sendToAcademy.isPending}
                       />
                     )}
 

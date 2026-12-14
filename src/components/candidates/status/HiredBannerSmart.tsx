@@ -2,11 +2,11 @@ import { PartyPopper, ExternalLink, Briefcase, GraduationCap } from 'lucide-reac
 import { format, differenceInDays } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { StatusBanner } from './StatusBanner';
-import { useOnboardingTasks } from '@/hooks/useOnboardingTasks';
 import { useOfferLetters } from '@/hooks/useOfferLetters';
 
 interface HiredBannerSmartProps {
-  applicationId: string | null;
+  /** Kept for the callers; the banner reads nothing by application since the checklist moved to Gio Academy. */
+  applicationId?: string | null;
   candidateId: string;
   jobId: string;
   candidateFirstName?: string;
@@ -40,7 +40,6 @@ function fmtMoney(v: any): string | null {
 }
 
 export function HiredBannerSmart({
-  applicationId,
   candidateId,
   jobId,
   candidateFirstName,
@@ -53,16 +52,13 @@ export function HiredBannerSmart({
   onMarkReqClosed,
   academy,
 }: HiredBannerSmartProps) {
-  const { tasks } = useOnboardingTasks(applicationId);
   const { offerLetters } = useOfferLetters(candidateId);
   const offer = offerLetters.find((ol) => ol.job_id === jobId);
 
   const daysSinceHired = hiredAt ? differenceInDays(new Date(), new Date(hiredAt)) : null;
 
-  // Compose contextual sub fragments based on onboarding task state
-  const findTask = (kw: string) => tasks.find((t) => t.label.toLowerCase().includes(kw));
-  const welcome = findTask('welcome');
-  const it = findTask('hardware') || findTask('it') || findTask('slack');
+  // The sub line: the job, the offer, who is credited, then where Gio Academy stands
+  // (the setup plan lives there since 2026-12-14; nothing is tracked on this side).
   const fragments: string[] = [];
 
   const base = offer?.field_values?.base_salary
@@ -75,8 +71,6 @@ export function HiredBannerSmart({
   if (hiredAt) headFragments.push(`signed ${format(new Date(hiredAt), 'MMM d')}`);
   if (headFragments.length) fragments.push(headFragments.join(' · '));
   if (credit) fragments.push(`Sourcer ${credit.sourcer || 'not set'}, Recruiter ${credit.recruiter || 'not set'}`);
-  if (welcome) fragments.push(welcome.done ? 'welcome packet sent' : 'welcome packet pending');
-  if (it) fragments.push(it.done ? 'IT provisioning complete' : 'IT provisioning in progress');
   if (academy?.line) fragments.push(academy.line);
 
   const startLabel = startDate ? `starts ${format(new Date(startDate), 'MMM d')}` : 'start date TBD';
