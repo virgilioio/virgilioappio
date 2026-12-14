@@ -1,25 +1,33 @@
 import { admin, json, linkCors, sign } from '../_shared/gioLink.ts'
 
-// Delivers due outbox rows to Gio Sales, signed. Backoff: 1m, 5m, 30m, 2h, 12h (then every 12h).
+// Delivers due outbox rows, signed. Backoff: 1m, 5m, 30m, 2h, 12h (then every 12h).
 const BACKOFF_MIN = [1, 5, 30, 120, 720]
 
-// Gio Sign events go to Sales' sign-event; everything else (openings, job team) to ats-opening-event.
-const endpointFor = (event: string | null) => (event?.startsWith('sign.') ? 'sign-event' : 'ats-opening-event')
+// Where a row goes is its target (integration_outbox.target):
+//   gio_sales    Gio Sign events to Sales' sign-event; everything else (openings, job team) to ats-opening-event.
+//   gio_academy  a hire sent to Gio Academy (person.hired, 2026-12-14) to Academy's gio-events;
+//                the row's payload is the whole signed body Academy reads.
+// A target whose address isn't configured keeps its rows for later, without using up attempts.
+const TARGETS: Record<string, { env: string; fn: (event: string | null) => string }> = {
+  gio_sales: { env: 'GIO_SALES_URL', fn: (event) => (event?.startsWith('sign.') ? 'sign-event' : 'ats-opening-event') },
+  gio_academy: { env: 'GIO_ACADEMY_URL', fn: () => 'gio-events' },
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: linkCors })
-  const base = (Deno.env.get('GIO_SALES_URL') || '').replace(/\/+$/, '')
-  if (!base) return json({ error: 'GIO_SALES_URL not configured' }, 200)
   const db = admin()
-  const { data: rows } = await db.from('integration_outbox').select('id, event, payload, attempts')
+  const { data: rows } = await db.from('integration_outbox').select('id, target, event, payload, attempts')
     .is('delivered_at', null).lte('next_attempt_at', new Date().toISOString())
     .order('created_at').limit(50)
-  let ok = 0, failed = 0
+  let ok = 0, failed = 0, waiting = 0
   for (const r of rows || []) {
+    const target = TARGETS[r.target || 'gio_sales']
+    const base = target ? (Deno.env.get(target.env) || '').replace(/\/+$/, '') : ''
+    if (!target || !base) { waiting++; continue }
     const body = JSON.stringify(r.payload)
     let err: string | null = null
     try {
-      const res = await fetch(`${base}/functions/v1/${endpointFor(r.event)}`, {
+      const res = await fetch(`${base}/functions/v1/${target.fn(r.event)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-gio-signature': await sign(body) },
         body,
@@ -39,5 +47,5 @@ Deno.serve(async (req) => {
       }).eq('id', r.id)
     }
   }
-  return json({ delivered: ok, failed })
+  return json({ delivered: ok, failed, waiting })
 })

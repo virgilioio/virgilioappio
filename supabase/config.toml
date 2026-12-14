@@ -269,6 +269,10 @@ verify_jwt = false
 [functions.deliver-integration-outbox]
 verify_jwt = false
 
+# Gio Academy -> Gio ATS (person.joined), signed with GIO_LINK_SECRET.
+[functions.academy-events]
+verify_jwt = false
+
 [functions.sales-company-upsert]
 verify_jwt = false
 
