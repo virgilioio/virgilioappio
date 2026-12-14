@@ -100,6 +100,7 @@ import { CandidateOfferApprovals } from './CandidateOfferApprovals'
 import { MarkHiredDialog } from './MarkHiredDialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useUserDisplayName } from '@/hooks/useUserDisplayNames'
+import { academyHireLine, academySendHint, academySendMessage, useAcademyHire, useSendToAcademy } from '@/lib/academyHire'
 
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/tooltip'
 
@@ -141,7 +142,7 @@ import { checkScorecardGate } from '@/utils/scorecardGate'
 import { confirmDestructive } from '@/components/ui/confirm-dialog'
 import { ChangeHireCreditDialog } from './ChangeHireCreditDialog'
 import { hireChangeMessage, hireCreditKey, useCanChangeHire, useHireCredit, usePeopleNames } from '@/lib/hireCredit'
-import { Undo2, UserCog, MailX } from 'lucide-react'
+import { Undo2, UserCog, MailX, GraduationCap } from 'lucide-react'
 import { useRejectionEmail, rejectionEmailKey, rejectionEmailView, rejectionEmailSentence, rejectionEmailNotified, cancelScheduledEmail, uncancelScheduledEmail, scheduledEmailError, refreshScheduledEmailViews, scheduledWhen, type RejectionEmail } from '@/lib/scheduledEmails'
 import { confirmDeleteResume, confirmReplaceResume } from '@/lib/removeOldResumes'
 import { useResumeRefresh } from '@/hooks/useResumeRefresh'
@@ -585,6 +586,18 @@ const [changeCreditOpen, setChangeCreditOpen] = useState(false)
 const hireCredit = useHireCredit(associationId, associationStatus === 'hired')
 const canChangeHire = useCanChangeHire(jobId).data === true
 const creditNames = usePeopleNames([hireCredit.data?.sourcerId, hireCredit.data?.recruiterId])
+// Send to Gio Academy (2026-12-14): Virgilio's own hires, by admins and the job's Recruiter.
+const academyHire = useAcademyHire(associationId, associationStatus === 'hired')
+const sendToAcademy = useSendToAcademy(associationId)
+const handleSendToAcademy = async () => {
+  if (sendToAcademy.isPending) return
+  try {
+    await sendToAcademy.mutateAsync()
+    sonnerToast(`${candidate?.first_name || 'The hire'} was sent to Gio Academy`, { description: 'Gio Academy sets up their record and plans.' })
+  } catch (e) {
+    sonnerToast(academySendMessage(e))
+  }
+}
 
 // Simple schedule interview (not stage-specific)
 const [simpleScheduleOpen, setSimpleScheduleOpen] = useState(false)
@@ -1870,6 +1883,16 @@ const stageHasAutomation = useMemo(() => {
                         const hire: ActionMenuItem[] = hireAdmin
                           ? [{ id: 'change-credit', label: 'Change credit', icon: UserCog, hint: 'Sourcer, Recruiter', onClick: () => setChangeCreditOpen(true) }]
                           : []
+                        if (isHiredNow && academyHire.data?.canSend) {
+                          hire.push({
+                            id: 'send-academy',
+                            label: 'Send to Gio Academy',
+                            icon: GraduationCap,
+                            hint: academySendHint(academyHire.data),
+                            disabled: sendToAcademy.isPending,
+                            onClick: () => void handleSendToAcademy(),
+                          })
+                        }
 
                         return (
                           <ProfileActionMenu
@@ -1960,6 +1983,15 @@ const stageHasAutomation = useMemo(() => {
                         }
                         onOpenOnboarding={() => setActiveTab('onboarding')}
                         onMarkReqClosed={job?.status === 'open' ? handleMarkReqClosed : undefined}
+                        academy={
+                          academyHire.data?.internal
+                            ? {
+                                line: academyHireLine(academyHire.data),
+                                onSend: academyHire.data.canSend && !academyHire.data.sentAt ? () => void handleSendToAcademy() : undefined,
+                                sending: sendToAcademy.isPending,
+                              }
+                            : undefined
+                        }
                       />
                     ) : associationStatus === 'rejected' && rejectionDetails ? (
                       <StatusBanner

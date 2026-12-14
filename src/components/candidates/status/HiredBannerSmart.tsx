@@ -1,4 +1,4 @@
-import { PartyPopper, ExternalLink, Briefcase } from 'lucide-react';
+import { PartyPopper, ExternalLink, Briefcase, GraduationCap } from 'lucide-react';
 import { format, differenceInDays } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { StatusBanner } from './StatusBanner';
@@ -18,6 +18,13 @@ interface HiredBannerSmartProps {
   credit?: { sourcer: string | null; recruiter: string | null };
   onOpenOnboarding?: () => void;
   onMarkReqClosed?: () => void;
+  /**
+   * Where the hire stands with Gio Academy (Virgilio's own jobs only, 2026-12-14):
+   * `line` joins the sub line once it's sent ("Sent to Gio Academy · Joining", then
+   * "In Gio Academy · VA-7K3P"); `onSend` adds the button for admins and the job's
+   * Recruiter until the first send.
+   */
+  academy?: { line: string | null; onSend?: () => void; sending?: boolean };
 }
 
 function fmtMoney(v: any): string | null {
@@ -44,6 +51,7 @@ export function HiredBannerSmart({
   credit,
   onOpenOnboarding,
   onMarkReqClosed,
+  academy,
 }: HiredBannerSmartProps) {
   const { tasks } = useOnboardingTasks(applicationId);
   const { offerLetters } = useOfferLetters(candidateId);
@@ -69,6 +77,7 @@ export function HiredBannerSmart({
   if (credit) fragments.push(`Sourcer ${credit.sourcer || 'not set'}, Recruiter ${credit.recruiter || 'not set'}`);
   if (welcome) fragments.push(welcome.done ? 'welcome packet sent' : 'welcome packet pending');
   if (it) fragments.push(it.done ? 'IT provisioning complete' : 'IT provisioning in progress');
+  if (academy?.line) fragments.push(academy.line);
 
   const startLabel = startDate ? `starts ${format(new Date(startDate), 'MMM d')}` : 'start date TBD';
   const meta = daysSinceHired != null
@@ -87,6 +96,22 @@ export function HiredBannerSmart({
       sub={fragments.length ? fragments.join(' · ') : undefined}
       actions={
         <>
+          {academy?.onSend && (
+            <Button
+              variant="secondary"
+              size="md"
+              icon={GraduationCap}
+              onClick={academy.onSend}
+              loading={academy.sending}
+              style={{
+                backgroundColor: 'rgba(255,252,249,0.12)',
+                color: '#fffcf9',
+                border: '1px solid rgba(255,252,249,0.22)',
+              }}
+            >
+              Send to Gio Academy
+            </Button>
+          )}
           {onOpenOnboarding && (
             <Button
               variant="secondary"
