@@ -179,6 +179,84 @@ export type Database = {
         }
         Relationships: []
       }
+      academy_hires: {
+        Row: {
+          academy_email: string | null
+          association_id: string
+          candidate_id: string
+          created_at: string
+          employee_code: string | null
+          id: string
+          job_id: string
+          joined_at: string | null
+          last_key: string
+          sent_at: string
+          sent_by: string | null
+          sent_count: number
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          academy_email?: string | null
+          association_id: string
+          candidate_id: string
+          created_at?: string
+          employee_code?: string | null
+          id?: string
+          job_id: string
+          joined_at?: string | null
+          last_key: string
+          sent_at?: string
+          sent_by?: string | null
+          sent_count?: number
+          tenant_id: string
+        }
+        Update: {
+          academy_email?: string | null
+          association_id?: string
+          candidate_id?: string
+          created_at?: string
+          employee_code?: string | null
+          id?: string
+          job_id?: string
+          joined_at?: string | null
+          last_key?: string
+          sent_at?: string
+          sent_by?: string | null
+          sent_count?: number
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_hires_association_id_fkey"
+            columns: ["association_id"]
+            isOneToOne: true
+            referencedRelation: "job_candidate_associations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_hires_candidate_id_fkey"
+            columns: ["candidate_id"]
+            isOneToOne: false
+            referencedRelation: "candidates"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_hires_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_hires_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       activities: {
         Row: {
           activity_type: Database["public"]["Enums"]["activity_type"]
@@ -3469,6 +3547,37 @@ export type Database = {
           payload?: NonNullable<Json>
           target?: string
           tenant_id?: string | null
+        }
+        Relationships: []
+      }
+      interview_notes_lookups: {
+        Row: {
+          attempts: number
+          booking_id: string
+          created_at: string
+          fireflies_id: string | null
+          found: boolean | null
+          last_at: string | null
+          last_problem: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          booking_id: string
+          created_at?: string
+          fireflies_id?: string | null
+          found?: boolean | null
+          last_at?: string | null
+          last_problem?: string | null
+        }
+        Update: {
+          attempts?: number
+          booking_id?: string
+          created_at?: string
+          fireflies_id?: string | null
+          found?: boolean | null
+          last_at?: string | null
+          last_problem?: string | null
         }
         Relationships: []
       }
@@ -12006,6 +12115,9 @@ export type Database = {
     Functions: {
       _tenant_id_root: { Args: { _tenant_id: string }; Returns: string }
       aba_routing_valid: { Args: { _r: string }; Returns: boolean }
+      academy_hire_joined: { Args: { _payload: Json }; Returns: Json }
+      academy_hire_view: { Args: { _association_id: string }; Returns: Json }
+      academy_send_hire: { Args: { _association_id: string }; Returns: Json }
       accept_invitation: {
         Args: { new_user_id: string; token_input: string }
         Returns: {
@@ -12100,6 +12212,10 @@ export type Database = {
       can_add_tenant_user: { Args: { p_tenant_id: string }; Returns: boolean }
       can_change_hire: { Args: { _job_id: string }; Returns: boolean }
       can_edit_job: { Args: { _job_id: string }; Returns: boolean }
+      can_find_contact_details: {
+        Args: { _candidate: string }
+        Returns: boolean
+      }
       can_manage_job: { Args: { _job_id: string }; Returns: boolean }
       can_manage_job_stage: { Args: { _stage_id: string }; Returns: boolean }
       can_manage_job_team: {
@@ -12331,6 +12447,14 @@ export type Database = {
       consume_bonus_credits: {
         Args: { p_credits_to_consume: number; p_tenant_id: string }
         Returns: number
+      }
+      contact_details_rescore: {
+        Args: { _candidates: string[] }
+        Returns: number
+      }
+      contact_lookup_allowed: {
+        Args: { _candidate: string; _user: string }
+        Returns: boolean
       }
       contact_value: {
         Args: { p_elem: string; p_key: string }
@@ -12826,6 +12950,10 @@ export type Database = {
         Args: { table_name: string; term_name: string }
         Returns: undefined
       }
+      interview_notes_lookup_sweep: {
+        Args: { p_limit?: number; p_since?: string }
+        Returns: number
+      }
       interview_notes_retry: { Args: { p_booking: string }; Returns: Json }
       invite_token_status: {
         Args: { token_input: string }
@@ -12883,6 +13011,7 @@ export type Database = {
         Args: { job_id_param: string }
         Returns: boolean
       }
+      job_is_internal: { Args: { _job_id: string }; Returns: boolean }
       job_opening_active_offer: {
         Args: { _opening_id: string }
         Returns: string
