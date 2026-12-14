@@ -5,6 +5,9 @@
 // occurred_at, payload }. Kinds:
 //   person.joined  a hire sent with Send to Gio Academy signed in there: academy_hire_joined
 //                  marks the hire (employee code, work email) and rings whoever sent it.
+//   person.setup_progress  where the joiner's setup plan stands (docs/ia-v2.md 4.9, 2026-12-14):
+//                  academy_hire_setup_progress keeps done, total, the next item and the work
+//                  email on academy_hires, for the Onboarding tab's "Setup in Gio Academy".
 import { z } from 'npm:zod@3'
 import { admin, inboxGet, inboxPut, json, linkCors, verify } from '../_shared/gioLink.ts'
 
@@ -16,8 +19,13 @@ const Body = z.object({
   payload: z.record(z.unknown()).default({}),
 })
 
-// Refusals the sender has to fix, never retried.
-const SENDER_CODES = new Set(['GAC04'])
+// Refusals the sender has to fix, never retried: no candidate id, no count.
+const SENDER_CODES = new Set(['GAC04', 'GAC05'])
+// Each kind's database function; anything else is refused for good (422).
+const HANDLERS: Record<string, string> = {
+  'person.joined': 'academy_hire_joined',
+  'person.setup_progress': 'academy_hire_setup_progress',
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: linkCors })
@@ -32,14 +40,15 @@ Deno.serve(async (req) => {
   const prior = await inboxGet(db, p.idempotency_key)
   if (prior) return prior
 
-  if (p.kind !== 'person.joined') {
+  const fn = HANDLERS[p.kind]
+  if (!fn) {
     const body = { error: `Unknown kind ${p.kind}` }
     await inboxPut(db, p.idempotency_key, 'academy-events', body, 422)
     return json(body, 422)
   }
-  const { data, error } = await db.rpc('academy_hire_joined', { _payload: p.payload })
+  const { data, error } = await db.rpc(fn, { _payload: p.payload })
   if (error) {
-    console.error('academy_hire_joined failed', error)
+    console.error(`${fn} failed`, error)
     if (error.code && SENDER_CODES.has(error.code)) {
       const body = { error: error.message, code: error.code }
       await inboxPut(db, p.idempotency_key, 'academy-events', body, 422)
