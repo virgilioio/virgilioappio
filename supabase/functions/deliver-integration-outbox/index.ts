@@ -13,6 +13,11 @@ const WAIT_MIN = 720
 //                payload is the whole signed body Academy reads. Academy's answer to a profile
 //                (copied, kept, waiting, refused) is kept per person by academy_profile_answer.
 // A target whose address isn't configured keeps its rows for later, without using up attempts.
+// Runs overlap (every insert wakes one, pg_cron adds another every 5 minutes), so a row is
+// claimed before it is posted: its next attempt is pushed CLAIM_MS ahead, and a run that finds
+// the row already claimed leaves it alone. Without this a batch of inserts had every run post
+// every row, and the second post of a message came back as an error (2026-12-15).
+const CLAIM_MS = 90_000
 const TARGETS: Record<string, { env: string; fn: (event: string | null) => string }> = {
   gio_sales: { env: 'GIO_SALES_URL', fn: (event) => (event?.startsWith('sign.') ? 'sign-event' : 'ats-opening-event') },
   gio_academy: { env: 'GIO_ACADEMY_URL', fn: () => 'gio-events' },
@@ -33,6 +38,11 @@ Deno.serve(async (req) => {
     const target = TARGETS[r.target || 'gio_sales']
     const base = target ? (Deno.env.get(target.env) || '').replace(/\/+$/, '') : ''
     if (!target || !base) { waiting++; continue }
+    const { data: claimed } = await db.from('integration_outbox')
+      .update({ next_attempt_at: new Date(Date.now() + CLAIM_MS).toISOString() })
+      .eq('id', r.id).is('delivered_at', null).lte('next_attempt_at', new Date().toISOString())
+      .select('id')
+    if (!claimed || claimed.length === 0) continue
     const body = JSON.stringify(r.payload)
     let err: string | null = null
     let status = 0
