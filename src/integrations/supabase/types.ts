@@ -12185,6 +12185,7 @@ export type Database = {
       academy_hire_joined: { Args: { _payload: Json }; Returns: Json }
       academy_hire_setup_progress: { Args: { _payload: Json }; Returns: Json }
       academy_hire_view: { Args: { _association_id: string }; Returns: Json }
+      academy_member_joined: { Args: { _payload: Json }; Returns: Json }
       academy_profile_answer: {
         Args: { _body: Json; _key: string; _status: number }
         Returns: Json
