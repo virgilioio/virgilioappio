@@ -269,6 +269,60 @@ export type Database = {
           },
         ]
       }
+      academy_profiles: {
+        Row: {
+          answer: string | null
+          answer_detail: string | null
+          answered_at: string | null
+          created_at: string
+          email: string
+          last_key: string
+          parts: string[]
+          sent_at: string
+          sent_by: string | null
+          sent_count: number
+          tenant_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answer?: string | null
+          answer_detail?: string | null
+          answered_at?: string | null
+          created_at?: string
+          email: string
+          last_key: string
+          parts?: string[]
+          sent_at?: string
+          sent_by?: string | null
+          sent_count?: number
+          tenant_id: string
+          user_id: string
+        }
+        Update: {
+          answer?: string | null
+          answer_detail?: string | null
+          answered_at?: string | null
+          created_at?: string
+          email?: string
+          last_key?: string
+          parts?: string[]
+          sent_at?: string
+          sent_by?: string | null
+          sent_count?: number
+          tenant_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_profiles_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       activities: {
         Row: {
           activity_type: Database["public"]["Enums"]["activity_type"]
@@ -12127,10 +12181,27 @@ export type Database = {
     Functions: {
       _tenant_id_root: { Args: { _tenant_id: string }; Returns: string }
       aba_routing_valid: { Args: { _r: string }; Returns: boolean }
+      academy_country_name: { Args: { _code: string }; Returns: string }
       academy_hire_joined: { Args: { _payload: Json }; Returns: Json }
       academy_hire_setup_progress: { Args: { _payload: Json }; Returns: Json }
       academy_hire_view: { Args: { _association_id: string }; Returns: Json }
+      academy_profile_answer: {
+        Args: { _body: Json; _key: string; _status: number }
+        Returns: Json
+      }
+      academy_profile_payload: {
+        Args: { _tenant_id: string; _user_id: string }
+        Returns: Json
+      }
+      academy_queue_profile: {
+        Args: { _by: string; _tenant_id: string; _user_id: string }
+        Returns: Json
+      }
       academy_send_hire: { Args: { _association_id: string }; Returns: Json }
+      academy_send_profiles: {
+        Args: { _tenant_id: string; _user_ids?: string[] }
+        Returns: Json
+      }
       accept_invitation: {
         Args: { new_user_id: string; token_input: string }
         Returns: {
