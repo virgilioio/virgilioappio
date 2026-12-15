@@ -58,6 +58,8 @@ import { BankDetailsCard } from '@/components/os/BankDetailsCard'
 import { TaxIdsCard } from '@/components/os/TaxIdsCard'
 import { ShippingAddressCard } from '@/components/os/ShippingAddressCard'
 import { TaxAddressCard } from '@/components/os/TaxAddressCard'
+import { AcademyProfileCard } from '@/components/os/AcademyProfileCard'
+import { inAcademy, useAcademyProfile } from '@/lib/academyProfile'
 import { AccountCard } from '@/components/os/AccountCard'
 import { GoogleWorkspaceCard } from '@/components/os/GoogleWorkspaceCard'
 import { ComingUpCard, ToDoCard, UsefulLinksCard } from '@/components/os/MyProfileCards'
@@ -99,6 +101,8 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
   const history = useAudit(self ? undefined : tenant?.id, person?.user_id ?? null)
   const work = useWorkProfile(tenant?.id, person?.user_id)
   const details = usePersonDetails(tenant?.id, person?.user_id)
+  // In Gio Academy (2026-12-15): their personal details, shipping and tax address live there.
+  const academy = useAcademyProfile(tenant?.id, person?.user_id)
   const setRole = useSetAppRole(tenant?.id)
   const applyBundle = useApplyBundle(tenant?.id)
   const resend = useResendAccess(tenant?.id)
@@ -212,6 +216,8 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
 
   const isSelf = !!user && person.user_id === user.id
   const joined = !!person.user_id
+  // Academy keeps these for Virgilio's own people once they have accepted its invitation; externals never.
+  const movedToAcademy = joined && person.user_type !== 'external' && inAcademy(academy.data)
   const editable = joined && !isSelf && personState(person) !== 'deactivated'
   const grants = effectiveGrants(person)
   const currentBundle = bundles.data?.find((b) => b.id === person.bundle_id) ?? null
@@ -446,18 +452,24 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
               <div className="min-w-0 space-y-4">
                 {self && <AccountCard />}
                 {self && <GoogleWorkspaceCard />}
-                <PersonalCard tenantId={tenant.id} person={person} isSelf={isSelf} />
-                {joined && person.user_type !== 'external' && (
-                  <ShippingAddressCard
-                    tenantId={tenant.id}
-                    userId={person.user_id!}
-                    self={isSelf}
-                    name={person.first_name ?? undefined}
-                    fullName={[person.first_name, person.last_name].filter(Boolean).join(' ') || undefined}
-                  />
-                )}
-                {joined && person.user_type !== 'external' && (
-                  <TaxAddressCard tenantId={tenant.id} userId={person.user_id!} self={isSelf} name={person.first_name ?? undefined} />
+                {movedToAcademy ? (
+                  <AcademyProfileCard self={isSelf} name={person.first_name ?? undefined} />
+                ) : (
+                  <>
+                    <PersonalCard tenantId={tenant.id} person={person} isSelf={isSelf} />
+                    {joined && person.user_type !== 'external' && (
+                      <ShippingAddressCard
+                        tenantId={tenant.id}
+                        userId={person.user_id!}
+                        self={isSelf}
+                        name={person.first_name ?? undefined}
+                        fullName={[person.first_name, person.last_name].filter(Boolean).join(' ') || undefined}
+                      />
+                    )}
+                    {joined && person.user_type !== 'external' && (
+                      <TaxAddressCard tenantId={tenant.id} userId={person.user_id!} self={isSelf} name={person.first_name ?? undefined} />
+                    )}
+                  </>
                 )}
                 {joined && <BankDetailsCard tenantId={tenant.id} userId={person.user_id} self={self} name={person.first_name ?? undefined} />}
                 {joined && <TaxIdsCard tenantId={tenant.id} userId={person.user_id} self={self} name={person.first_name ?? undefined} />}

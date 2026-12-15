@@ -12,6 +12,7 @@ import {
   Link as LinkIcon,
   Copy,
   Check,
+  Landmark,
 } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { IconTip } from '@/components/ui/tooltip'
@@ -24,6 +25,7 @@ import { useSourcingCredits } from '@/hooks/useSourcingCredits'
 import { useBookingConfig } from '@/hooks/useBookingConfig'
 import { cn } from '@/lib/utils'
 import { SettingsGlyph } from '@/components/icons/SettingsGlyph'
+import { academyMeUrl, useMyAcademyProfile } from '@/lib/academyProfile'
 
 const MenuSettingsGlyph = (_props: { className?: string }) => (
   <SettingsGlyph size={18} color="#5A6072" accent="#5A6072" />
@@ -34,6 +36,8 @@ type RowProps = {
   label: string
   meta?: string
   to?: string
+  /** An address outside the ATS (Gio Academy): opens in a new tab. */
+  href?: string
   onClick?: () => void
   keycaps?: string[]
   chevron?: boolean
@@ -46,6 +50,7 @@ function Row({
   label,
   meta,
   to,
+  href,
   onClick,
   keycaps,
   chevron,
@@ -56,6 +61,7 @@ function Row({
   const handle = () => {
     closeMenu()
     if (onClick) onClick()
+    else if (href) window.open(href, '_blank', 'noopener,noreferrer')
     else if (to) navigate(to)
   }
 
@@ -123,6 +129,8 @@ export function AccountMenu({ children }: AccountMenuProps) {
   const { isPlatformAdmin, isWorkspaceOwner, isAdmin, isMember, isExternal, canViewMembers } = usePermissions()
   const { profile } = useUserProfile()
   const { tenant } = useTenant()
+  // In Gio Academy (2026-12-15): My profile opens there; earnings and bank details stay here.
+  const { inAcademy } = useMyAcademyProfile(tenant?.id, user?.id)
   const { data: credits } = useSourcingCredits()
   const { bookingUrl } = useBookingConfig()
   const navigate = useNavigate()
@@ -329,13 +337,32 @@ export function AccountMenu({ children }: AccountMenuProps) {
             Quick access
           </p>
           <div className="flex flex-col gap-0.5">
-            <Row
-              icon={UserIcon}
-              label="My profile"
-              meta={isExternal ? 'Your jobs and details' : 'Role, work, earnings & agreements'}
-              to="/me"
-              closeMenu={close}
-            />
+            {inAcademy && !isExternal ? (
+              <>
+                <Row
+                  icon={UserIcon}
+                  label="My profile"
+                  meta="In Gio Academy: your details, progress & team"
+                  href={academyMeUrl()}
+                  closeMenu={close}
+                />
+                <Row
+                  icon={Landmark}
+                  label="Earnings & bank details"
+                  meta="Balance, payouts, tax IDs & agreements"
+                  to="/me"
+                  closeMenu={close}
+                />
+              </>
+            ) : (
+              <Row
+                icon={UserIcon}
+                label="My profile"
+                meta={isExternal ? 'Your jobs and details' : 'Role, work, earnings & agreements'}
+                to="/me"
+                closeMenu={close}
+              />
+            )}
             <Row
               icon={CalendarClock}
               label="My availability"

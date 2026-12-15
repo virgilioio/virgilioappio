@@ -9,6 +9,9 @@ import { useTalentPoolAccess } from '@/hooks/useTalentPoolAccess'
 import { useInboxAccess, useInboxCounts, useInboxLive } from '@/lib/inbox'
 import { AnalyticsGlyph, AtsGlyph, DashboardGlyph, InboxGlyph, PeopleGlyph, ReferencesModuleGlyph, SignGlyph, type ModuleGlyph } from '@/components/icons/ModuleGlyphs'
 import { SettingsGlyph } from '@/components/icons/SettingsGlyph'
+import { useAuth } from '@/contexts/AuthContext'
+import { useTenant } from '@/hooks/useTenant'
+import { academyMeUrl, useMyAcademyProfile } from '@/lib/academyProfile'
 
 
 export type AppSection = 'home' | 'ats' | 'crm' | 'inbox' | 'references' | 'analytics' | 'people' | 'sign' | 'settings' | 'my-profile' | null
@@ -62,6 +65,11 @@ export function AppSidebar() {
   const active = getActiveSection(pathname, search)
   const { profile } = useUserProfile()
   const permissions = usePermissions()
+  const { user } = useAuth()
+  const { tenant } = useTenant()
+  // In Gio Academy (2026-12-15): the avatar opens their profile there, in a new tab.
+  const { inAcademy } = useMyAcademyProfile(tenant?.id, user?.id)
+  const profileInAcademy = inAcademy && !permissions.isExternal
   const { data: canUseInbox = false } = useInboxAccess()
   const talentPool = useTalentPoolAccess() !== false
   const items = allItems
@@ -210,27 +218,47 @@ export function AppSidebar() {
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Link
-                to="/me"
-                aria-current={active === 'my-profile' ? 'page' : undefined}
-                aria-label="My Profile"
-                className={cn(
-                  'flex h-9 w-9 items-center justify-center rounded-full transition-shadow duration-hover',
-                  active === 'my-profile'
-                    ? 'ring-2 ring-[#fffcf9] ring-offset-2 ring-offset-[#0d0d09]'
-                    : 'hover:ring-2 hover:ring-white/30 hover:ring-offset-2 hover:ring-offset-[#0d0d09]'
-                )}
-              >
-                <Avatar className="h-9 w-9">
-                  {profile?.avatar_url && <AvatarImage src={profile.avatar_url} alt="" />}
-                  <AvatarFallback className="bg-white/10 text-white text-xs font-medium">
-                    {initials}
-                  </AvatarFallback>
-                </Avatar>
-              </Link>
+              {profileInAcademy ? (
+                <a
+                  href={academyMeUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="My Profile, in Gio Academy"
+                  className={cn(
+                    'flex h-9 w-9 items-center justify-center rounded-full transition-shadow duration-hover',
+                    'hover:ring-2 hover:ring-white/30 hover:ring-offset-2 hover:ring-offset-[#0d0d09]'
+                  )}
+                >
+                  <Avatar className="h-9 w-9">
+                    {profile?.avatar_url && <AvatarImage src={profile.avatar_url} alt="" />}
+                    <AvatarFallback className="bg-white/10 text-white text-xs font-medium">
+                      {initials}
+                    </AvatarFallback>
+                  </Avatar>
+                </a>
+              ) : (
+                <Link
+                  to="/me"
+                  aria-current={active === 'my-profile' ? 'page' : undefined}
+                  aria-label="My Profile"
+                  className={cn(
+                    'flex h-9 w-9 items-center justify-center rounded-full transition-shadow duration-hover',
+                    active === 'my-profile'
+                      ? 'ring-2 ring-[#fffcf9] ring-offset-2 ring-offset-[#0d0d09]'
+                      : 'hover:ring-2 hover:ring-white/30 hover:ring-offset-2 hover:ring-offset-[#0d0d09]'
+                  )}
+                >
+                  <Avatar className="h-9 w-9">
+                    {profile?.avatar_url && <AvatarImage src={profile.avatar_url} alt="" />}
+                    <AvatarFallback className="bg-white/10 text-white text-xs font-medium">
+                      {initials}
+                    </AvatarFallback>
+                  </Avatar>
+                </Link>
+              )}
             </TooltipTrigger>
             <TooltipContent side="right" sideOffset={12}>
-              My Profile
+              {profileInAcademy ? 'My Profile · Gio Academy' : 'My Profile'}
             </TooltipContent>
           </Tooltip>
         </div>

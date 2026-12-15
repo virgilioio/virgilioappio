@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, matchPath, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowLeft, LogOut, Search, UserRound } from 'lucide-react'
+import { ArrowLeft, Landmark, LogOut, Search, UserRound } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { IconTip } from '@/components/ui/tooltip'
@@ -14,6 +14,8 @@ import { cn } from '@/lib/utils'
 import { BookingLinkCard } from './BookingLinkCard'
 import { useTalentPoolAccess } from '@/hooks/useTalentPoolAccess'
 import { useInboxAccess, useInboxCounts } from '@/lib/inbox'
+import { useTenant } from '@/hooks/useTenant'
+import { academyMeUrl, useMyAcademyProfile } from '@/lib/academyProfile'
 
 /**
  * The phone shell (2026-10-12), in Gio Docs' phone frame so the two products
@@ -71,7 +73,11 @@ function useMe() {
   const initials = profile?.first_name && profile?.last_name
     ? `${profile.first_name[0]}${profile.last_name[0]}`.toUpperCase()
     : user?.email?.[0]?.toUpperCase() || '?'
-  return { name, initials, email: user?.email ?? '', avatar: profile?.avatar_url ?? undefined }
+  const { isExternal } = usePermissions()
+  const { tenant } = useTenant()
+  // In Gio Academy (2026-12-15): My profile opens there; earnings and bank details stay here.
+  const { inAcademy } = useMyAcademyProfile(tenant?.id, user?.id)
+  return { name, initials, email: user?.email ?? '', avatar: profile?.avatar_url ?? undefined, profileInAcademy: inAcademy && !isExternal }
 }
 
 export function PhoneShell() {
@@ -303,10 +309,32 @@ function YouSheet({ open, onOpenChange, me }: { open: boolean; onOpenChange: (o:
         <BookingLinkCard dark />
 
         <div className="mt-3 overflow-hidden rounded-[14px] border border-[#E7E8EE] bg-white">
-          <button type="button" onClick={() => go('/me')} className="gio-pressable flex w-full items-center gap-3 border-b border-[#F1F0EC] px-4 py-3.5 text-left font-inter font-medium text-[14px] text-[#0d0d09]">
-            <UserRound className="h-[18px] w-[18px] text-[#5A6072]" aria-hidden />
-            My profile
-          </button>
+          {me.profileInAcademy ? (
+            <>
+              <a
+                href={academyMeUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => onOpenChange(false)}
+                className="gio-pressable flex w-full items-center gap-3 border-b border-[#F1F0EC] px-4 py-3.5 text-left font-inter font-medium text-[14px] text-[#0d0d09]"
+              >
+                <UserRound className="h-[18px] w-[18px] text-[#5A6072]" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  My profile
+                  <span className="block font-normal text-[12px] text-[#5A6072]">In Gio Academy</span>
+                </span>
+              </a>
+              <button type="button" onClick={() => go('/me')} className="gio-pressable flex w-full items-center gap-3 border-b border-[#F1F0EC] px-4 py-3.5 text-left font-inter font-medium text-[14px] text-[#0d0d09]">
+                <Landmark className="h-[18px] w-[18px] text-[#5A6072]" aria-hidden />
+                Earnings &amp; bank details
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => go('/me')} className="gio-pressable flex w-full items-center gap-3 border-b border-[#F1F0EC] px-4 py-3.5 text-left font-inter font-medium text-[14px] text-[#0d0d09]">
+              <UserRound className="h-[18px] w-[18px] text-[#5A6072]" aria-hidden />
+              My profile
+            </button>
+          )}
           <button type="button" onClick={() => go('/settings')} className="gio-pressable flex w-full items-center gap-3 border-b border-[#F1F0EC] px-4 py-3.5 text-left font-inter font-medium text-[14px] text-[#0d0d09]">
             <span aria-hidden className="inline-flex"><SettingsGlyph size={18} color="#5A6072" accent="#5A6072" /></span>
             Settings

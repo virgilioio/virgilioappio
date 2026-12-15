@@ -16,6 +16,7 @@ import { usePersonDetails } from '@/lib/os/peopleAccess'
 import { useTaxIds } from '@/lib/os/taxIds'
 import { shippingComplete, useShipping } from '@/lib/os/shipping'
 import { addressComplete, useTaxAddress } from '@/lib/os/taxAddress'
+import { useMyAcademyProfile } from '@/lib/academyProfile'
 
 /**
  * What a complete profile has (Allan, 2026-10-26): photo and title, Google
@@ -24,6 +25,10 @@ import { addressComplete, useTaxAddress } from '@/lib/os/taxAddress'
  * invoices (2026-10-31; "same as shipping" counts when the shipping address
  * is complete, as the database's os_profile_missing says). My profile's To do card, the welcome dialog and the banner all read this one
  * list, so they always agree. Each check links to the card that fixes it.
+ *
+ * Once the person is in Gio Academy (2026-12-15, `useMyAcademyProfile`) their country
+ * and contact, birthday, shipping address and tax address are kept there, so those four
+ * checks leave the list here; the rest stay until their own steps move.
  */
 export interface ProfileCheck {
   key: 'you' | 'google' | 'personal' | 'birthday' | 'tax' | 'bank' | 'shipping' | 'tax_address'
@@ -39,8 +44,12 @@ export interface ProfileCheck {
   done: boolean
 }
 
+/** The checks Gio Academy keeps once the person is a member there. */
+const ACADEMY_KEYS: ReadonlySet<ProfileCheck['key']> = new Set(['personal', 'birthday', 'shipping', 'tax_address'])
+
 export function useProfileChecks(tenantId: string | undefined, userId: string | null | undefined) {
   const { profile } = useUserProfile()
+  const academy = useMyAcademyProfile(tenantId, userId)
   const details = usePersonDetails(tenantId, userId)
   const tax = useTaxIds(tenantId, userId)
   const bank = useBankDetails(tenantId, userId)
@@ -48,7 +57,7 @@ export function useProfileChecks(tenantId: string | undefined, userId: string | 
   const taxAddress = useTaxAddress(tenantId, userId)
   const mail = useMailIdentities()
   const calendar = useCalendarIdentities()
-  const queries = [details, tax, bank, shipping, taxAddress]
+  const queries = [details, tax, bank, shipping, taxAddress, academy.query]
   const loading = !profile || queries.some((q) => q.isLoading) || mail.isLoading || calendar.isLoading
   const failed = queries.some((q) => q.isError)
 
@@ -156,15 +165,18 @@ export function useProfileChecks(tenantId: string | undefined, userId: string | 
     )
   }
 
-  const missing = checks.filter((c) => !c.done)
+  const kept = academy.inAcademy ? checks.filter((c) => !ACADEMY_KEYS.has(c.key)) : checks
+  const missing = kept.filter((c) => !c.done)
   return {
     loading,
     failed,
     refetch: () => queries.forEach((q) => void q.refetch()),
-    checks,
+    checks: kept,
     missing,
-    done: checks.length - missing.length,
-    total: checks.length,
+    done: kept.length - missing.length,
+    total: kept.length,
+    /** Their personal details live in Gio Academy (the four moved checks are left out). */
+    inAcademy: academy.inAcademy,
   }
 }
 
