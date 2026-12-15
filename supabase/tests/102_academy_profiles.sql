@@ -1,14 +1,14 @@
 -- The personal side of a record goes to Gio Academy: an admin sends one person's profile, the
 -- message carries the three parts with countries by name and nothing about pay, sending again
 -- replaces the message still waiting, Academy's answers land on the person's row, a person
--- with nothing to copy or outside the workspace is skipped, a non-admin is refused, and a
+-- with nothing to copy is sent empty, one outside the workspace is skipped, a non-admin is refused, and a
 -- hire's person.joined sends their profile by itself. Ends by raising its result: nothing is kept.
 do $t$
 declare
   tenant uuid := '5ba7b145-f251-4b18-8900-724cb06028ab';
   internal_org uuid; adm uuid; mate uuid; mate_email text; bare uuid; outsider uuid;
   cand uuid; job uuid; hired uuid; code text;
-  v jsonb; o record; o2 record; ap record; p jsonb; k1 text; k2 text; n int;
+  v jsonb; o record; o2 record; ap record; p jsonb; k1 text; k2 text; n int; c0 int := 0;
   r text := '';
 begin
   select id into internal_org from public.organizations where tenant_id = tenant and is_internal limit 1;
@@ -30,6 +30,13 @@ begin
   select u.id into outsider from auth.users u
    where not exists (select 1 from public.members m where m.user_id = u.id and m.tenant_id = tenant) limit 1;
   outsider := coalesce(outsider, gen_random_uuid());
+
+  -- The mate may have been sent before this run (live rows): count from where they stand, and
+  -- take a message of theirs still waiting as delivered, so the checks start from a clean outbox.
+  select coalesce(sent_count, 0) into c0 from public.academy_profiles where tenant_id = tenant and user_id = mate;
+  c0 := coalesce(c0, 0);
+  update public.integration_outbox ox set delivered_at = now()
+   from public.academy_profiles apx where apx.tenant_id = tenant and apx.user_id = mate and ox.idempotency_key = apx.last_key and ox.delivered_at is null;
 
   create temp table t_results (check_name text, ok boolean);
 
@@ -68,7 +75,7 @@ begin
     insert into t_results select 'non_admin_refused', sqlstate = '42501';
   end;
   insert into t_results select 'nothing_queued_by_refusal',
-    not exists (select 1 from public.academy_profiles where tenant_id = tenant and user_id = mate);
+    coalesce((select sent_count from public.academy_profiles where tenant_id = tenant and user_id = mate), 0) = c0;
 
   -- An admin sends one person: the message.
   perform set_config('request.jwt.claims', json_build_object('sub', adm, 'role', 'authenticated')::text, true);
@@ -95,7 +102,7 @@ begin
     and not (p->'tax_address' ? 'postal_code');
   insert into t_results select 'nothing_about_pay', not (p ? 'bank') and not (p ? 'tax_ids') and not (p ? 'salary')
     and not (p ? 'earnings') and p::text not ilike '%clabe%' and p::text not ilike '%iban%';
-  insert into t_results select 'profile_row', ap.email = mate_email and ap.sent_by = adm and ap.sent_count = 1
+  insert into t_results select 'profile_row', ap.email = mate_email and ap.sent_by = adm and ap.sent_count = c0 + 1
     and ap.parts = array['details', 'shipping', 'tax_address'] and ap.answer is null;
 
   -- Sending again replaces the message still waiting: one outbox row, a new key, fresh data.
@@ -108,7 +115,7 @@ begin
     and payload->>'email' = mate_email and delivered_at is null;
   select * into o2 from public.integration_outbox where idempotency_key = k2;
   insert into t_results select 'resend_replaces', v->'people'->0->>'replaced' = 'true' and k2 <> k1 and n = 1
-    and o2.id = o.id and o2.payload->'payload'->'shipping'->>'notes' = 'Ring three times' and ap.sent_count = 2
+    and o2.id = o.id and o2.payload->'payload'->'shipping'->>'notes' = 'Ring three times' and ap.sent_count = c0 + 2
     and not exists (select 1 from public.integration_outbox where idempotency_key = k1);
 
   -- Academy's answers (the deliverer, service role).
@@ -142,7 +149,7 @@ begin
   v := public.academy_send_profiles(tenant, array[mate]);
   select * into ap from public.academy_profiles where tenant_id = tenant and user_id = mate;
   insert into t_results select 'after_delivery_new_row', v->'people'->0->>'replaced' = 'false' and ap.last_key <> k2
-    and ap.answer is null and ap.sent_count = 3
+    and ap.answer is null and ap.sent_count = c0 + 3
     and exists (select 1 from public.integration_outbox where idempotency_key = k2 and delivered_at is not null)
     and exists (select 1 from public.integration_outbox where idempotency_key = ap.last_key and delivered_at is null);
 
@@ -150,19 +157,22 @@ begin
   v := public.academy_send_profiles(tenant, array[outsider, outsider]);
   insert into t_results select 'outsider_skipped', (v->>'queued')::int = 0 and (v->>'skipped')::int = 1
     and v->'people'->0->>'reason' = 'not_active';
+  -- Someone with nothing on the personal side is sent too, empty (a membership check; since the redirect step).
   if bare is not null then
     v := public.academy_send_profiles(tenant, array[bare]);
-    insert into t_results select 'bare_skipped', (v->>'queued')::int = 0 and v->'people'->0->>'reason' = 'nothing_to_copy'
-      and not exists (select 1 from public.academy_profiles where tenant_id = tenant and user_id = bare);
+    select * into ap from public.academy_profiles where tenant_id = tenant and user_id = bare;
+    insert into t_results select 'bare_pinged', (v->>'queued')::int = 1 and v->'people'->0->'parts' = '[]'::jsonb
+      and ap.parts = '{}'::text[]
+      and (select o3.payload->'payload' from public.integration_outbox o3 where o3.idempotency_key = ap.last_key) = '{}'::jsonb;
   else
-    insert into t_results select 'bare_skipped', public.academy_profile_payload(tenant, gen_random_uuid()) is null;
+    insert into t_results select 'bare_pinged', public.academy_profile_payload(tenant, gen_random_uuid()) is null;
   end if;
 
-  -- Everyone: every active internal member with something to copy, nobody external, nobody twice.
+  -- Everyone: every active internal member with a work email, nobody external, nobody twice.
   v := public.academy_send_profiles(tenant);
   select count(*) into n from public.members m
-   where m.tenant_id = tenant and m.user_status = 'active' and coalesce(m.user_type::text, '') <> 'external'
-     and public.academy_profile_payload(tenant, m.user_id) is not null;
+   where m.tenant_id = tenant and m.user_status = 'active' and m.user_id is not null and coalesce(m.user_type::text, '') <> 'external'
+     and exists (select 1 from public.profiles p where p.user_id = m.user_id and p.email like '%@%');
   insert into t_results select 'everyone', (v->>'queued')::int = n and (v->>'queued')::int >= 1
     and (select count(*) from public.academy_profiles where tenant_id = tenant) = n
     and not exists (select 1 from public.academy_profiles ap2 join public.members m on m.user_id = ap2.user_id and m.tenant_id = ap2.tenant_id
@@ -188,7 +198,7 @@ begin
          'email', upper(mate_email), 'full_name', 'Profile Test Hire', 'joined_at', now()));
   select * into ap from public.academy_profiles where tenant_id = tenant and user_id = mate;
   insert into t_results select 'joined_sends_profile', (v->>'found')::boolean and (v->'profile'->>'queued')::boolean
-    and ap.last_key <> k1 and ap.sent_by is null and ap.sent_count = 5
+    and ap.last_key <> k1 and ap.sent_by is null and ap.sent_count = c0 + 5
     and exists (select 1 from public.integration_outbox where idempotency_key = ap.last_key and delivered_at is null);
   insert into t_results select 'hire_still_marked',
     exists (select 1 from public.academy_hires where association_id = hired and joined_at is not null and employee_code = 'VA-TEST');
