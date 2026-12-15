@@ -11,6 +11,12 @@
 //   member.joined  someone invited to Academy by hand accepted (Academy 0017, 2026-12-15):
 //                  academy_member_joined sends the ATS member's profile over at once, so the
 //                  ATS learns they are in Academy and My profile starts opening there.
+//   access.grant   Academy adds or changes a Virgilio person's Gio ATS membership (Academy 0018,
+//                  2026-12-15, the identity bridge): { request_id, grant_id, org_id, email, role
+//                  ('admin' | 'member' | null = remove), actor_email }. academy_access_grant
+//                  answers { ok, outcome, detail, member_id }: ok false is a refusal with its
+//                  reason (offboarding, the last admin, an address the ATS takes as external),
+//                  answered 200 so Academy records it and doesn't retry.
 import { z } from 'npm:zod@3'
 import { admin, inboxGet, inboxPut, json, linkCors, verify } from '../_shared/gioLink.ts'
 
@@ -22,13 +28,15 @@ const Body = z.object({
   payload: z.record(z.unknown()).default({}),
 })
 
-// Refusals the sender has to fix, never retried: no candidate id, no count, no email.
-const SENDER_CODES = new Set(['GAC04', 'GAC05', 'GAC06'])
+// Refusals the sender has to fix, never retried: no candidate id, no count, no email, no request
+// id, not an ATS role, an Academy workspace not linked here.
+const SENDER_CODES = new Set(['GAC04', 'GAC05', 'GAC06', 'GAC09', 'GAC10', 'GAC11'])
 // Each kind's database function; anything else is refused for good (422).
 const HANDLERS: Record<string, string> = {
   'person.joined': 'academy_hire_joined',
   'person.setup_progress': 'academy_hire_setup_progress',
   'member.joined': 'academy_member_joined',
+  'access.grant': 'academy_access_grant',
 }
 
 Deno.serve(async (req) => {
@@ -60,6 +68,7 @@ Deno.serve(async (req) => {
     }
     return json({ error: 'Could not record the event. Retry later.' }, 500)
   }
+  // A handler that answers ok itself (access.grant) keeps its own; the rest answer ok.
   const body = { ok: true, ...(data as Record<string, unknown>) }
   await inboxPut(db, p.idempotency_key, 'academy-events', body)
   return json(body)
