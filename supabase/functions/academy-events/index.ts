@@ -8,6 +8,9 @@
 //   person.setup_progress  where the joiner's setup plan stands (docs/ia-v2.md 4.9, 2026-12-14):
 //                  academy_hire_setup_progress keeps done, total, the next item and the work
 //                  email on academy_hires, for the Onboarding tab's "Setup in Gio Academy".
+//   member.joined  someone invited to Academy by hand accepted (Academy 0017, 2026-12-15):
+//                  academy_member_joined sends the ATS member's profile over at once, so the
+//                  ATS learns they are in Academy and My profile starts opening there.
 import { z } from 'npm:zod@3'
 import { admin, inboxGet, inboxPut, json, linkCors, verify } from '../_shared/gioLink.ts'
 
@@ -19,12 +22,13 @@ const Body = z.object({
   payload: z.record(z.unknown()).default({}),
 })
 
-// Refusals the sender has to fix, never retried: no candidate id, no count.
-const SENDER_CODES = new Set(['GAC04', 'GAC05'])
+// Refusals the sender has to fix, never retried: no candidate id, no count, no email.
+const SENDER_CODES = new Set(['GAC04', 'GAC05', 'GAC06'])
 // Each kind's database function; anything else is refused for good (422).
 const HANDLERS: Record<string, string> = {
   'person.joined': 'academy_hire_joined',
   'person.setup_progress': 'academy_hire_setup_progress',
+  'member.joined': 'academy_member_joined',
 }
 
 Deno.serve(async (req) => {
