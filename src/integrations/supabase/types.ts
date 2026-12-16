@@ -179,6 +179,51 @@ export type Database = {
         }
         Relationships: []
       }
+      academy_access_requests: {
+        Row: {
+          academy_org_id: string
+          detail: string | null
+          email: string
+          member_id: string | null
+          outcome: string
+          received_at: string
+          request_id: string
+          role: string | null
+          tenant_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          academy_org_id: string
+          detail?: string | null
+          email: string
+          member_id?: string | null
+          outcome: string
+          received_at?: string
+          request_id: string
+          role?: string | null
+          tenant_id?: string | null
+        }
+        Update: {
+          academy_org_id?: string
+          detail?: string | null
+          email?: string
+          member_id?: string | null
+          outcome?: string
+          received_at?: string
+          request_id?: string
+          role?: string | null
+          tenant_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_access_requests_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       academy_hires: {
         Row: {
           academy_email: string | null
@@ -262,6 +307,43 @@ export type Database = {
           },
           {
             foreignKeyName: "academy_hires_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      academy_links: {
+        Row: {
+          academy_org_id: string
+          linked_at: string
+          organization_id: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          academy_org_id: string
+          linked_at?: string
+          organization_id: string
+          tenant_id: string
+        }
+        Update: {
+          academy_org_id?: string
+          linked_at?: string
+          organization_id?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "academy_links_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "academy_links_tenant_id_fkey"
             columns: ["tenant_id"]
             isOneToOne: false
             referencedRelation: "tenants"
@@ -12181,6 +12263,7 @@ export type Database = {
     Functions: {
       _tenant_id_root: { Args: { _tenant_id: string }; Returns: string }
       aba_routing_valid: { Args: { _r: string }; Returns: boolean }
+      academy_access_grant: { Args: { _payload: Json }; Returns: Json }
       academy_country_name: { Args: { _code: string }; Returns: string }
       academy_hire_joined: { Args: { _payload: Json }; Returns: Json }
       academy_hire_setup_progress: { Args: { _payload: Json }; Returns: Json }
