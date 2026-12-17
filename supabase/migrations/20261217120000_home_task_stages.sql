@@ -566,6 +566,61 @@ end;
 $$;
 revoke all on function public.home_task_handed_in(uuid, uuid, boolean) from public, anon, authenticated;
 
+-- Who gets the "home task handed in" email (assessment-public sends it): the
+-- stage's reviewers with an address, unless they turned scorecard emails off.
+create or replace function public.home_task_review_recipients(_task uuid)
+returns table (user_id uuid, email text, first_name text)
+language sql
+stable
+security definer
+set search_path to 'public'
+as $$
+  select r.uid, lower(u.email)::text, coalesce(nullif(btrim(p.first_name), ''), split_part(u.email, '@', 1))::text
+    from public.home_tasks t
+    cross join lateral public.home_task_reviewers(t.jhs_id) as r(uid)
+    join auth.users u on u.id = r.uid
+    left join public.profiles p on p.user_id = r.uid
+    left join public.notification_preferences np on np.user_id = r.uid
+   where t.id = _task and u.email is not null and coalesce(np.scorecard_submitted_email, true);
+$$;
+revoke all on function public.home_task_review_recipients(uuid) from public, anon, authenticated;
+grant execute on function public.home_task_review_recipients(uuid) to service_role;
+
+-- Your queue's "Review home task" rows: handed in, still open, in a stage you
+-- review, and no scorecard of yours on it since it was handed in or reopened.
+create or replace function public.queue_home_tasks()
+returns table(task_id uuid, association_id uuid, candidate_id uuid, candidate_name text,
+              job_id uuid, job_title text, jhs_id uuid, stage_name text,
+              submitted_at timestamptz, submitted_late boolean)
+language sql
+stable
+security definer
+set search_path to 'public'
+as $$
+  select t.id, t.association_id, t.candidate_id, c.candidate_name, t.job_id, j.title,
+         t.jhs_id, coalesce(h.custom_stage_name, s.stage_name),
+         coalesce(t.updated_submission_at, t.submitted_at), t.submitted_late
+    from public.home_tasks t
+    join public.job_candidate_associations a on a.id = t.association_id and a.current_stage_id = t.jhs_id
+    join public.candidates c on c.id = t.candidate_id
+    join public.jobs j on j.id = t.job_id
+    join public.job_hiring_stages h on h.id = t.jhs_id
+    join public.job_stages s on s.id = h.stage_id
+   where auth.uid() is not null
+     and t.submitted_at is not null
+     and t.closed_at is null
+     and auth.uid() in (select public.home_task_reviewers(t.jhs_id))
+     and not exists (
+       select 1 from public.job_stage_scorecards sc
+        where sc.association_id = t.association_id and sc.stage_instance_id = t.jhs_id
+          and sc.created_by = auth.uid() and not coalesce(sc.is_ai_draft, false)
+          and sc.rating is not null
+          and sc.updated_at > coalesce(t.reopened_at, '-infinity'::timestamptz))
+   order by t.submitted_at;
+$$;
+revoke all on function public.queue_home_tasks() from public, anon;
+grant execute on function public.queue_home_tasks() to authenticated;
+
 -- The team hands work in for the candidate (it came by email): files already
 -- uploaded under {candidate}/home-task/{task}/ and links. Taken whatever the
 -- deadline; marks the task handed in if it wasn't.

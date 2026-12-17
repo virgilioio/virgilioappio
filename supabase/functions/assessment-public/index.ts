@@ -23,9 +23,77 @@ import {
   normalCode,
   submitErrorText,
 } from "../_shared/homeTask.ts";
+import { atsLayout, esc, personCard } from "../_shared/atsEmail.ts";
+import { appBase } from "../_shared/referenceTokens.ts";
 
 const corsHeaders = createSecureCorsHeaders();
 type Admin = ReturnType<typeof createClient>;
+
+/** "Priya Raman handed in their home task": to the stage's reviewers, on the
+ *  first hand-in only (a later change rings the bell, no email). Never blocks
+ *  the candidate's answer. */
+async function emailReviewers(supabase: Admin, taskId: string) {
+  const key = Deno.env.get("RESEND_API_KEY");
+  if (!key) return;
+  const { data: task } = await supabase
+    .from("home_tasks")
+    .select("id, job_id, candidate_id, submitted_late, jobs(title), candidates(candidate_name), job_hiring_stages(custom_stage_name, job_stages(stage_name)), home_task_items(kind, removed_at)")
+    .eq("id", taskId)
+    .maybeSingle();
+  if (!task) return;
+  const t = task as unknown as {
+    job_id: string;
+    candidate_id: string;
+    submitted_late: boolean;
+    jobs: { title: string } | null;
+    candidates: { candidate_name: string } | null;
+    job_hiring_stages: { custom_stage_name: string | null; job_stages: { stage_name: string } | null } | null;
+    home_task_items: Array<{ kind: string; removed_at: string | null }>;
+  };
+  const { data: people } = await supabase.rpc("home_task_review_recipients", { _task: taskId });
+  const recipients = (people ?? []) as Array<{ email: string; first_name: string }>;
+  if (!recipients.length) return;
+
+  const name = t.candidates?.candidate_name?.trim() || "The candidate";
+  const job = t.jobs?.title ?? "";
+  const stage = t.job_hiring_stages?.custom_stage_name || t.job_hiring_stages?.job_stages?.stage_name || "Home task";
+  const live = (t.home_task_items ?? []).filter((i) => !i.removed_at);
+  const files = live.filter((i) => i.kind === "file").length;
+  const links = live.filter((i) => i.kind === "link").length;
+  const what = [files ? `${files} ${files === 1 ? "file" : "files"}` : "", links ? `${links} ${links === 1 ? "link" : "links"}` : ""]
+    .filter(Boolean)
+    .join(" and ");
+  const url = `${appBase()}/jobs/${t.job_id}/candidates/${t.candidate_id}?tab=scorecards&focus=my-scorecard`;
+  const address = Deno.env.get("EMAIL_DEFAULT_FROM_ADDRESS") || "noreply@app.gogio.io";
+  const { Resend } = await import("npm:resend@2.0.0");
+  const resend = new Resend(key);
+
+  for (const r of recipients) {
+    const subject = `${name} handed in their home task${job ? ` for ${job}` : ""}`;
+    const html = atsLayout({
+      preheader: `${stage}${t.submitted_late ? ", after the deadline" : ""}. Read it and fill in your scorecard.`,
+      product: "Home tasks",
+      eyebrow: "Ready to review",
+      title: `${name.split(/\s+/)[0]} handed in their home task`,
+      lead: `Hi ${esc(r.first_name)}, ${esc(name)} handed in ${esc(what || "their work")} for ${esc(stage)}${job ? ` on ${esc(job)}` : ""}. Read it and fill in your scorecard.`,
+      card: personCard({
+        name,
+        sub: [job, stage].filter(Boolean).join(" - "),
+        pill: t.submitted_late ? { text: "After the deadline", tone: "amber" } : { text: "Handed in", tone: "green" },
+      }),
+      cta: { label: "Review the home task", url },
+      why: `You review ${stage} on this job.`,
+    });
+    const text = `${subject}.\n\n${what || "Their work"} for ${stage}${job ? ` on ${job}` : ""}${t.submitted_late ? " (after the deadline)" : ""}.\n\nReview it: ${url}`;
+    try {
+      // deno-lint-ignore no-explicit-any
+      const res: any = await resend.emails.send({ from: `Gio <${address}>`, to: [r.email], subject: subject.slice(0, 200), html, text });
+      if (res?.error) console.error("[assessment-public] reviewer email refused", res.error?.name);
+    } catch (e) {
+      console.error("[assessment-public] reviewer email failed", (e as Error)?.message?.slice(0, 120));
+    }
+  }
+}
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -222,7 +290,16 @@ serve(withRequestCors(async (req) => {
       if (!known) console.error("[assessment-public] submit failed", error.code, error.message);
       return json(known ? 409 : 500, { error: submitErrorText(error.code, error.message) });
     }
-    return json(200, await pageFor(supabase, data as View));
+    const view = data as View;
+    // The first hand-in emails the reviewers (the database rang their bells).
+    if (!view.updated_submission_at) {
+      const pending = emailReviewers(supabase, view.id).catch((e) => console.error("[assessment-public] reviewer email", e?.message));
+      // deno-lint-ignore no-explicit-any
+      const runtime = (globalThis as any).EdgeRuntime;
+      if (runtime?.waitUntil) runtime.waitUntil(pending);
+      else await pending;
+    }
+    return json(200, await pageFor(supabase, view));
   }
 
   return json(400, { error: "That request couldn't be read." });

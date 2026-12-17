@@ -329,7 +329,7 @@ const [openStageId, setOpenStageId] = useState<string | null>(null)
 const { rows: myScorecards, byStage: myScorecardsByStage, upsertMyScorecard, refetch: refetchScorecards, deleteMyScorecard } = useMyScorecards(associationId)
 const [scoreOpen, setScoreOpen] = useState(false)
 // Interview notes step 5b: the Scorecards card's line under your name and its Retry.
-const [scoreInitialTab, setScoreInitialTab] = useState<'resume' | 'transcript'>('resume')
+const [scoreInitialTab, setScoreInitialTab] = useState<'resume' | 'transcript' | undefined>(undefined)
 const myInterviewNotes = useMyInterviewNotes(associationId, user?.id)
 const handleRetryNotes = async (bookingId: string) => {
   try {
@@ -2544,7 +2544,7 @@ const stageHasAutomation = useMemo(() => {
                 if (!o) {
                   setScoreStageInstId(null)
                   setViewingScorecardId(null)
-                  setScoreInitialTab('resume')
+                  setScoreInitialTab(undefined)
                   void myInterviewNotes.refetch()
                   onScorecardChange?.(null)
                 }

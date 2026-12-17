@@ -181,3 +181,31 @@ describe('snooze', () => {
     expect(rows[1].label).toBe('2 new applications')
   })
 })
+
+describe('home task reviews', () => {
+  const ht = (id: string, h: number, extra: Partial<PendingActivity> = {}) =>
+    act({ type: 'scorecard', id, timestamp: hAgo(h), homeTaskId: 'ht-' + id, associationId: 'jca-' + id, stageInstanceId: 'jhs-1', isOwnTask: true, ...extra })
+
+  it('is a "Review home task" row with its own key and action', () => {
+    const q = buildQueue([ht('x', 3, { homeTaskLate: true })], [], NOW)
+    expect(q).toHaveLength(1)
+    expect(q[0].label).toBe('Review home task')
+    expect(q[0].dismissKey).toBe('home_task:ht-x')
+    expect(q[0].context).toBe('Head of Marketing · handed in 3h ago, late')
+    expect(q[0].urgencyLabel).toBe('today')
+    expect(rowActions(q[0]).map((a) => a.label)).toEqual(['Review home task'])
+  })
+
+  it('waits two days before it reads as overdue', () => {
+    expect(buildQueue([ht('y', 30)], [], NOW)[0].urgency).toBe('today')
+    expect(buildQueue([ht('z', 50)], [], NOW)[0].urgency).toBe('overdue')
+  })
+
+  it('gives way to an interview scorecard of yours for the same stage', () => {
+    const q = buildQueue([
+      ht('w', 3),
+      act({ type: 'scorecard', id: 'iv', timestamp: hAgo(2), associationId: 'jca-w', stageInstanceId: 'jhs-1', isOwnTask: true }),
+    ], [], NOW)
+    expect(q.map((r) => r.label)).toEqual(['Scorecard due'])
+  })
+})

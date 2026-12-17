@@ -3,12 +3,13 @@
 -- 2026-12-17: ids_ok=true backfill=5 iq_live=1 made=true code_len=10 open=true
 -- outsider_send=GHT01 sent=true due_days=5 sent_line=1 view_state=open opened=true
 -- lower_code=true bad_code=null after_submit=replace items=1 bells=1 late=false
+-- slack_known=true mailed=true queued=1 outsider_queued=0
 -- replaced_items=1 kind=file updated_line=1 missing_file=GHT04 wrong_folder=GHT04
--- scored_state=locked scored_submit=GHT03 reopened_state=replace team_items=1
--- shown=false left=left_stage left_submit=GHT02 back_open=true still_one=1
+-- rec_queued_after=0 scored_state=locked scored_submit=GHT03 reopened_state=replace
+-- team_items=1 shown=false left=left_stage left_submit=GHT02 back_open=true still_one=1
 -- rejected=rejected live_is_task=false switched_tasks=0/0 auth_view=false
 -- auth_submit=false anon_view=false auth_log=false auth_sent_as=false
--- auth_send=true outsider_reads=0 recruiter_reads=1
+-- auth_send=true anon_queue=false auth_recipients=false outsider_reads=0 recruiter_reads=1
 
 do $t$
 declare
@@ -85,6 +86,16 @@ begin
     || ' bells=' || ((select count(*) from notifications where entity_id = t.id) - v_bells)          -- >= 1
     || ' late=' || (v->>'submitted_late');                                                            -- false
 
+  -- Slack knows the event; the reviewers get the email and a queue row.
+  r := r || ' slack_known=' || public.slack_event_known('home_task.submitted')                         -- true
+    || ' mailed=' || ((select count(*) from public.home_task_review_recipients(t.id)) > 0);            -- true
+  select uid into got from public.home_task_reviewers(v_stage) as x(uid) limit 1;
+  perform set_config('request.jwt.claims', json_build_object('sub', got, 'role', 'authenticated')::text, true);
+  r := r || ' queued=' || (select count(*) from public.queue_home_tasks() q where q.task_id = t.id);   -- 1
+  perform set_config('request.jwt.claims', json_build_object('sub', outsider, 'role', 'authenticated')::text, true);
+  r := r || ' outsider_queued=' || (select count(*) from public.queue_home_tasks() q where q.task_id = t.id); -- 0
+  perform set_config('request.jwt.claims', json_build_object('sub', rec, 'role', 'authenticated')::text, true);
+
   -- Hand in again with a file that is in storage: the link is replaced.
   v_path := v_cand::text || '/home-task/' || t.id::text || '/test-brief.pdf';
   insert into storage.objects (bucket_id, name, metadata) values ('candidate-attachments', v_path, '{"size": 10, "mimetype": "application/pdf"}');
@@ -105,6 +116,7 @@ begin
   -- A submitted scorecard locks it; reopening opens it again.
   insert into job_stage_scorecards (association_id, stage_instance_id, job_id, candidate_id, created_by, rating, general_overview, is_ai_draft)
   values (v_assoc, v_stage, v_job, v_cand, rec, 'lean_yes', 'Solid work.', false);
+  r := r || ' rec_queued_after=' || (select count(*) from public.queue_home_tasks() q where q.task_id = t.id); -- 0
   got := 'ok';
   begin perform public.home_task_public_submit(code, '[]'::jsonb, '[{"url":"https://example.com/v2"}]'::jsonb, null);
   exception when others then got := sqlstate; end;
@@ -147,7 +159,9 @@ begin
     || ' anon_view=' || has_function_privilege('anon', 'public.home_task_public_view(text, boolean)', 'execute')                       -- false
     || ' auth_log=' || has_function_privilege('authenticated', 'public.home_task_log(uuid, text, uuid, text, jsonb)', 'execute')      -- false
     || ' auth_sent_as=' || has_function_privilege('authenticated', 'public.home_task_mark_sent_as(uuid, uuid)', 'execute')            -- false
-    || ' auth_send=' || has_function_privilege('authenticated', 'public.home_task_mark_sent(uuid)', 'execute');                       -- true
+    || ' auth_send=' || has_function_privilege('authenticated', 'public.home_task_mark_sent(uuid)', 'execute')                        -- true
+    || ' anon_queue=' || has_function_privilege('anon', 'public.queue_home_tasks()', 'execute')                                       -- false
+    || ' auth_recipients=' || has_function_privilege('authenticated', 'public.home_task_review_recipients(uuid)', 'execute');         -- false
 
   -- An outsider reads nothing.
   perform set_config('request.jwt.claims', json_build_object('sub', outsider, 'role', 'authenticated')::text, true);
