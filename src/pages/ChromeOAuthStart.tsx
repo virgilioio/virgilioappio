@@ -14,8 +14,15 @@ import { BrandDot } from '@/components/ui/BrandDot';
  * 
  * Flow:
  * 1. Check if user has an active Supabase session
- * 2. If logged in: Immediately redirect to Chrome extension callback with access token
+ * 2. If logged in: hand the extension a session of its own and redirect to its callback
  * 3. If not logged in: Show login prompt with redirect back to this page
+ *
+ * The hand-off (Gio for Chrome, 2026-12-17): the extension asks with `v=2`, and
+ * gets `#token_hash=<one-time code>` from chrome-extension-session, which its
+ * service worker trades for a fresh session (verifyOtp). The tab and the panel
+ * never share a refresh token, so refreshing one can't sign the other out.
+ * Without `v=2` (the old LinkedIn Companion) the hash carries `#token=<access
+ * token>` as before; that path goes once the old extension is retired.
  */
 export default function ChromeOAuthStart() {
   const navigate = useNavigate();
@@ -24,7 +31,10 @@ export default function ChromeOAuthStart() {
   const [error, setError] = useState<string | null>(null);
 
   // Read and validate redirect_uri from query string
-  const redirectUriParam = new URLSearchParams(window.location.search).get('redirect_uri');
+  const search = new URLSearchParams(window.location.search);
+  const redirectUriParam = search.get('redirect_uri');
+  // Gio for Chrome (the side panel) asks with v=2; the old LinkedIn Companion sends nothing.
+  const handoffV2 = search.get('v') === '2';
   const validatedRedirectUri = redirectUriParam && validateChromeRedirectUri(redirectUriParam)
     ? redirectUriParam
     : null;
@@ -73,9 +83,24 @@ export default function ChromeOAuthStart() {
         const freshToken = refreshData.session.access_token;
         console.log('[ChromeOAuth] Got fresh token, length:', freshToken.length);
 
-        // Redirect to Chrome extension with the FRESH token
         const baseRedirect = validatedRedirectUri || getChromeExtensionRedirectUrl();
-        const redirectUrl = `${baseRedirect}#token=${encodeURIComponent(freshToken)}`;
+        let redirectUrl: string;
+        if (handoffV2) {
+          // A one-time code for a session of the extension's own.
+          const { data: handoff, error: handoffError } = await supabase.functions.invoke<{ token_hash?: string; error?: string }>(
+            'chrome-extension-session',
+            { headers: { Authorization: `Bearer ${freshToken}` } },
+          );
+          if (handoffError || !handoff?.token_hash) {
+            console.error('[ChromeOAuth] Hand-off failed:', handoffError?.message ?? handoff?.error);
+            setError(handoff?.error || "Gio couldn't prepare the sign-in for the extension.");
+            setIsChecking(false);
+            return;
+          }
+          redirectUrl = `${baseRedirect}#token_hash=${encodeURIComponent(handoff.token_hash)}`;
+        } else {
+          redirectUrl = `${baseRedirect}#token=${encodeURIComponent(freshToken)}`;
+        }
         
         // Use replace to avoid adding to history and ensure clean redirect
         window.location.replace(redirectUrl);
@@ -92,9 +117,11 @@ export default function ChromeOAuthStart() {
 
   const handleLoginClick = () => {
     // Redirect to login with a redirect parameter to come back here, preserving redirect_uri
-    const loginPath = validatedRedirectUri
-      ? `/auth?redirect=${encodeURIComponent(`/chrome-oauth/start?redirect_uri=${encodeURIComponent(validatedRedirectUri)}`)}`
-      : '/auth?redirect=/chrome-oauth/start';
+    const back = new URLSearchParams();
+    if (validatedRedirectUri) back.set('redirect_uri', validatedRedirectUri);
+    if (handoffV2) back.set('v', '2');
+    const query = back.toString();
+    const loginPath = `/auth?redirect=${encodeURIComponent(`/chrome-oauth/start${query ? `?${query}` : ''}`)}`;
     navigate(loginPath);
   };
 
