@@ -13,6 +13,7 @@ import { differenceInDays, format } from 'date-fns'
 
 import type { PublicDossierPayload } from '@/pages/PublicDossier'
 import { PublicFilesCard } from '@/components/public/PublicFiles'
+import { PublicHomeTasks } from '@/components/public/PublicHomeTasks'
 import { InterviewScorecardsSection } from '@/components/candidates/insights/dossier/InterviewScorecardsSection'
 import { DossierExperienceGroups } from '@/components/candidates/experience/DossierExperienceGroups'
 import { StatusBanner } from '@/components/candidates/status/StatusBanner'
@@ -372,6 +373,7 @@ export function PublicDossierBody({
 
         {/* Rail */}
         <div className="public-dossier-rail">
+          <PublicHomeTasks tasks={payload.home_tasks} />
           <PublicFilesCard files={payload.files ?? []} />
           <section style={{ background: '#fff', border: '1px solid #E7E8EE', borderRadius: 14, padding: 16 }}>
             <p style={HEADING}>Dimension breakdown</p>

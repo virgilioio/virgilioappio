@@ -27,7 +27,7 @@
 --   - Sent, opened, handed in, late, extended, reopened and uploaded by a
 --     teammate are written to the candidate's activity (source 'home_task').
 --   - Handing in rings the stage's reviewers (its interviewers, else the job's
---     Recruiters).
+--     Recruiters) and sends Slack's "A home task is submitted" (home_task.submitted).
 
 -- 1. How an Assessment stage is done, and its brief.
 alter table public.job_hiring_stages
@@ -555,6 +555,12 @@ begin
         '/jobs/' || t.job_id || '/candidates/' || t.candidate_id || '?tab=scorecards&focus=my-scorecard',
         jsonb_build_object('home_task_id', t.id, 'stage_id', t.jhs_id, 'late', t.submitted_late));
     end loop;
+    -- Slack: "A home task is submitted", once per task.
+    if not _again then
+      perform public.slack_emit(t.tenant_id, 'home_task.submitted', 'home_task:' || t.id,
+        jsonb_build_object('home_task_id', t.id, 'candidate_id', t.candidate_id, 'job_id', t.job_id,
+                           'association_id', t.association_id, 'stage_id', t.jhs_id, 'late', t.submitted_late));
+    end if;
   end if;
 end;
 $$;
@@ -821,7 +827,24 @@ $$;
 revoke all on function public.home_task_public_submit(text, jsonb, jsonb, text) from public, anon, authenticated;
 grant execute on function public.home_task_public_submit(text, jsonb, jsonb, text) to service_role;
 
--- 6. Candidates already in a home-task stage get their task.
+-- 6. Slack knows the new event (send-to and filters as any candidate event).
+create or replace function public.slack_event_known(_event text)
+returns boolean
+language sql
+immutable
+set search_path to 'public'
+as $$
+  select _event in (
+    'candidate.applied', 'candidate.stage_changed', 'candidate.hired', 'candidate.rejected',
+    'interview.scheduled', 'interview.cancelled', 'scorecard.submitted', 'scorecard.due',
+    'home_task.submitted',
+    'offer.approval_requested', 'offer.approval_waiting', 'offer.approved', 'offer.sent', 'offer.signed',
+    'offer.declined',
+    'job.opened', 'job.closed',
+    'member.joined', 'member.profile_incomplete', 'member.google_broken', 'member.birthday');
+$$;
+
+-- 7. Candidates already in a home-task stage get their task.
 insert into public.home_tasks (tenant_id, job_id, candidate_id, association_id, jhs_id, code)
 select j.tenant_id, a.job_id, a.candidate_id, a.id, a.current_stage_id, public.home_task_new_code()
   from public.job_candidate_associations a

@@ -19,6 +19,7 @@ import { DecisionDialog, type DecisionKind } from '@/components/public/DecisionD
 import { PublicLoadFailed, PublicMissing, PublicPageSkeleton } from '@/components/public/PublicPageState'
 import { Loadable } from '@/components/ui/loadable'
 import { useLoadTimeout } from '@/hooks/useLoadTimeout'
+import type { PublicHomeTask } from '@/components/public/PublicHomeTasks'
 
 import { printDossier } from '@/components/candidates/insights/dossier/printDossier'
 import type { FitAnalysis } from '@/hooks/useCandidateFitInsights'
@@ -67,6 +68,7 @@ export interface PublicDossierPayload {
   skill_priorities?: Record<string, string>
   salary_expectation: string | null
   files?: { id: string; name: string; type: string | null; size: number | null; created_at: string; url: string }[]
+  home_tasks?: PublicHomeTask[]
   score: number
   output_language: string | null
   analysis: PublicFitAnalysis

@@ -500,10 +500,58 @@ Deno.serve(async (req) => {
     // Resumes are never shown to clients — current, superseded, or same-named copies.
     const resumeNames = new Set((allFiles ?? []).filter((f) => f.is_resume).map((f) => String(f.file_name).toLowerCase()));
     const supersededTargets = new Set((allFiles ?? []).map((f) => f.superseded_by).filter(Boolean));
+    // Home tasks (2026-12-17): what the candidate handed in for a home-task stage
+    // on this job, in its own section and only when the team left "Shown to the
+    // client" on. Home-task files never sit in the general Files list.
+    const { data: taskRows } = await supabase
+      .from("home_tasks")
+      .select("id, jhs_id, submitted_at, updated_submission_at, submitted_late, note, shown_to_client, job_hiring_stages(custom_stage_name, job_stages(stage_name)), home_task_items(id, kind, url, label, removed_at, attachment_id, candidate_attachments(id, file_name, file_url, file_type, file_size_bytes, created_at))")
+      .eq("association_id", assoc.id)
+      .not("submitted_at", "is", null);
+    const isHomeTaskFile = (url: string) => /^[^/]+\/home-task\//.test(String(url));
     const rawFiles = (allFiles ?? []).filter((f) =>
       !f.is_resume && !f.superseded_by && !supersededTargets.has(f.id) &&
-      !resumeNames.has(String(f.file_name).toLowerCase())
+      !resumeNames.has(String(f.file_name).toLowerCase()) && !isHomeTaskFile(f.file_url)
     ).slice(0, 50);
+    type TaskRow = {
+      id: string;
+      submitted_at: string;
+      updated_submission_at: string | null;
+      submitted_late: boolean;
+      note: string | null;
+      shown_to_client: boolean;
+      job_hiring_stages: { custom_stage_name: string | null; job_stages: { stage_name: string } | null } | null;
+      home_task_items: Array<{
+        id: string;
+        kind: "file" | "link";
+        url: string | null;
+        label: string | null;
+        removed_at: string | null;
+        candidate_attachments: { id: string; file_name: string; file_url: string; file_type: string | null; file_size_bytes: number | null; created_at: string } | null;
+      }>;
+    };
+    const homeTasks = (await Promise.all(((taskRows ?? []) as unknown as TaskRow[])
+      .filter((t) => t.shown_to_client)
+      .map(async (t) => {
+        const live = (t.home_task_items ?? []).filter((i) => !i.removed_at);
+        const taskFiles = (await Promise.all(live.filter((i) => i.kind === "file" && i.candidate_attachments).map(async (i) => {
+          const a = i.candidate_attachments!;
+          const { data: signed } = await supabase.storage.from("candidate-attachments").createSignedUrl(a.file_url, 3600);
+          if (!signed?.signedUrl) return null;
+          return { id: a.id, name: a.file_name, type: a.file_type, size: a.file_size_bytes, created_at: a.created_at, url: signed.signedUrl };
+        }))).filter(Boolean);
+        const links = live.filter((i) => i.kind === "link" && i.url).map((i) => ({ id: i.id, url: i.url, label: i.label }));
+        if (!taskFiles.length && !links.length) return null;
+        return {
+          id: t.id,
+          stage_name: t.job_hiring_stages?.custom_stage_name || t.job_hiring_stages?.job_stages?.stage_name || "Home task",
+          handed_in_at: t.updated_submission_at || t.submitted_at,
+          late: t.submitted_late,
+          note: t.note,
+          files: taskFiles,
+          links,
+        };
+      }))).filter(Boolean);
     const files = (await Promise.all((rawFiles ?? []).map(async (f) => {
       const { data: signed } = await supabase.storage.from("candidate-attachments").createSignedUrl(f.file_url, 3600);
       if (!signed?.signedUrl) return null;
@@ -530,6 +578,7 @@ Deno.serve(async (req) => {
       skill_priorities: skillPriorities,
       salary_expectation: salaryExpectation,
       files,
+      home_tasks: homeTasks,
       score: Number(assocFit.ai_fit_score),
       output_language: assocFit.ai_fit_output_language ?? null,
       analysis: clientReadyAnalysis(assocFit.ai_fit_analysis as Record<string, unknown>),
