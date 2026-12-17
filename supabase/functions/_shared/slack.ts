@@ -281,10 +281,12 @@ export function messageLinks(ctx: MessageContext): Record<string, Link | null> {
       ? at(profileLink(ctx, approval ? 'focus=approval' : 'tab=offer'), approval ? 'Review the offer' : 'See the offer')
       : null,
     // "A scorecard is due" goes only to the interviewer: their own, ready to fill in.
-    scorecard_link: inJob && (has(ctx, 'interview.') || has(ctx, 'scorecard.'))
+    scorecard_link: inJob && (has(ctx, 'interview.') || has(ctx, 'scorecard.') || has(ctx, 'home_task.'))
       ? ctx.event === 'scorecard.due'
         ? at(profileLink(ctx, 'focus=my-scorecard'), 'Open your scorecard')
-        : at(profileLink(ctx, 'tab=scorecards'), ctx.event === 'scorecard.submitted' ? 'Read the scorecard' : 'Open the scorecards')
+        : ctx.event === 'home_task.submitted'
+          ? at(profileLink(ctx, 'tab=scorecards'), 'Review the home task')
+          : at(profileLink(ctx, 'tab=scorecards'), ctx.event === 'scorecard.submitted' ? 'Read the scorecard' : 'Open the scorecards')
       : null,
     job_link: at(jobLink(ctx), 'Open the job'),
     pipeline_link: at(jobLink(ctx, '/pipeline'), 'See the pipeline'),
@@ -312,7 +314,7 @@ export function openLink(ctx: MessageContext, audience: Audience = 'everyone'): 
   if (ev === 'interview.scheduled' && audience === 'interviewer' && l.scorecard_link && ctx.candidate?.id) {
     return { url: profileLink(ctx, 'focus=my-scorecard') as string, label: 'Open your scorecard' }
   }
-  if (ev.startsWith('interview.') || ev.startsWith('scorecard.')) return l.scorecard_link ?? l.profile_link
+  if (ev.startsWith('interview.') || ev.startsWith('scorecard.') || ev.startsWith('home_task.')) return l.scorecard_link ?? l.profile_link
   if (ev === 'candidate.hired' && l.profile_link && ctx.candidate?.id && ctx.job?.id) return { ...l.profile_link, url: profileLink(ctx, 'tab=onboarding') as string }
   if (ev === 'candidate.rejected' && l.profile_link && ctx.candidate?.id && ctx.job?.id) return { ...l.profile_link, url: profileLink(ctx, 'tab=rejection-details') as string }
   if (ev.startsWith('job.')) return l.job_link

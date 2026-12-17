@@ -11,6 +11,7 @@ import {
   MailX,
   MailWarning,
   ClipboardCheck,
+  ClipboardList,
   Send,
   Inbox,
   Paperclip,
@@ -162,6 +163,15 @@ export function isSlackActivity(event: { metadata?: Record<string, unknown> | nu
 
 /** The category, glyph and tone of one event, Slack messages included. */
 export function activityMetaFor(event: { activity_type: string; metadata?: Record<string, unknown> | null }): ActivityMeta {
+  // Home tasks (2026-12-17): sent, opened, handed in, late, extended, reopened,
+  // added by the team, written by the database with `metadata.source = 'home_task'`.
+  if (event?.metadata?.source === 'home_task') {
+    const ev = event.metadata?.event
+    const late = ev === 'submitted' && event.metadata?.late === true
+    if (ev === 'submitted' || ev === 'updated' || ev === 'uploaded') return { category: 'scorecards', icon: ClipboardCheck, tone: late ? 'yellow' : 'green' }
+    if (ev === 'opened') return { category: 'stage', icon: ClipboardList, tone: 'blue' }
+    return { category: 'stage', icon: ClipboardList, tone: 'purple' }
+  }
   if (isSlackActivity(event)) {
     const failed = (event.metadata?.slack as { status?: string } | undefined)?.status === 'failed'
     return { category: 'slack', icon: SlackLogo, tone: failed ? 'red' : 'neutral' }

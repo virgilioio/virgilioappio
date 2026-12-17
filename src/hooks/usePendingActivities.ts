@@ -33,6 +33,9 @@ export interface PendingActivity {
   threadId?: string;
   /** An offer approval: the approver's step, for offer_approval_decide. */
   offerStepId?: string;
+  /** A handed-in home task waiting for your scorecard (queue_home_tasks). */
+  homeTaskId?: string;
+  homeTaskLate?: boolean;
 }
 
 export function usePendingActivities() {
@@ -68,6 +71,9 @@ export function usePendingActivities() {
       // 3. Fetch unread email replies
       const emailActivities = await fetchWaitingReplies();
       activities.push(...emailActivities);
+
+      // 3b. Home tasks handed in and waiting for your scorecard
+      activities.push(...(await fetchHomeTaskReviews()));
 
       // 4. Fetch pending offer approvals for this user
       const approvalActivities = await fetchPendingOfferApprovals(user.id);
@@ -371,6 +377,47 @@ async function fetchNeedsDecision(userId: string, isAdmin: boolean, assignedJobI
  * Inbox, from the last 30 days; calendar answers and automatic replies left out. Never
  * another person's mailbox, admins included.
  */
+/**
+ * Home tasks handed in for a stage you review, with no scorecard of yours since
+ * (2026-12-17). The database decides who reviews (`queue_home_tasks`).
+ */
+async function fetchHomeTaskReviews(): Promise<PendingActivity[]> {
+  type Row = {
+    task_id: string
+    association_id: string
+    candidate_id: string
+    candidate_name: string | null
+    job_id: string
+    job_title: string | null
+    jhs_id: string
+    stage_name: string | null
+    submitted_at: string
+    submitted_late: boolean | null
+  }
+  const { data, error } = await (supabase.rpc as unknown as (fn: string, args?: object) => Promise<{ data: Row[] | null; error: unknown }>)(
+    'queue_home_tasks',
+  )
+  if (error) {
+    console.warn('[queue] queue_home_tasks failed', error)
+    return []
+  }
+  return (data ?? []).map((r) => ({
+    type: 'scorecard' as const,
+    id: r.task_id,
+    homeTaskId: r.task_id,
+    homeTaskLate: !!r.submitted_late,
+    candidateId: r.candidate_id,
+    candidateName: r.candidate_name || 'Unnamed candidate',
+    jobId: r.job_id,
+    jobTitle: r.job_title || 'Unknown Job',
+    stageName: r.stage_name || undefined,
+    stageInstanceId: r.jhs_id,
+    associationId: r.association_id,
+    timestamp: r.submitted_at,
+    isOwnTask: true,
+  }))
+}
+
 async function fetchWaitingReplies(): Promise<PendingActivity[]> {
   type Row = {
     thread_id: string

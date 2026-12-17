@@ -240,6 +240,8 @@ export const COMPOSER_VARIABLES: VariableDef[] = [
   { key: 'interview.time', label: 'Interview time', group: 'Stage & interview' },
   { key: 'stage.booking_link', label: 'Booking link for this stage (per candidate)', group: 'Links' },
   { key: 'sender.booking_link', label: 'Your booking link (per candidate)', group: 'Links' },
+  // Home task stages (2026-12-17): the candidate's private link; sending it starts the deadline.
+  { key: 'stage.assessment_link', label: 'Home task link (per candidate)', group: 'Links' },
   { key: 'sender.name', label: 'Your name', group: 'You' },
   { key: 'sender.first_name', label: 'Your first name', group: 'You' },
   { key: 'sender.email', label: 'Your email', group: 'You' },

@@ -90,7 +90,7 @@ export function Tile({ t, size = 36, ext }: { t: TypeDef; size?: number; ext?: s
 
 /* ---------------- Card ---------------- */
 
-export function PublicFilesCard({ files }: { files: PublicFile[] }) {
+export function PublicFilesCard({ files, title = 'Files', bare = false }: { files: PublicFile[]; title?: string; /** Rows only, inside another card. */ bare?: boolean }) {
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   // The last file opened stays in the dialog while it leaves.
   const [shownIdx, setShownIdx] = useState(0)
@@ -100,12 +100,14 @@ export function PublicFilesCard({ files }: { files: PublicFile[] }) {
   const setInfo = (id: string, v: string) => setMeta((m) => (m[id] === v ? m : { ...m, [id]: v }))
 
   return (
-    <section style={{ background: '#fff', border: '1px solid #E7E8EE', borderRadius: 14, padding: 16, marginBottom: 14 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'Inter, sans-serif', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.1em', color: '#8B8F9E' }}>
-        <Paperclip size={11} /> Files
-        <span style={{ marginLeft: 'auto', letterSpacing: 0, fontVariantNumeric: 'tabular-nums' }}>{files.length}</span>
-      </div>
-      <div style={{ marginTop: 8 }}>
+    <section style={bare ? undefined : { background: '#fff', border: '1px solid #E7E8EE', borderRadius: 14, padding: 16, marginBottom: 14 }}>
+      {!bare && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'Inter, sans-serif', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.1em', color: '#8B8F9E' }}>
+          <Paperclip size={11} /> {title}
+          <span style={{ marginLeft: 'auto', letterSpacing: 0, fontVariantNumeric: 'tabular-nums' }}>{files.length}</span>
+        </div>
+      )}
+      <div style={{ marginTop: bare ? 0 : 8 }}>
         {files.map((f, i) => (
           <FileRowItem key={f.id} f={f} info={meta[f.id]} onOpen={() => { if (!typeOf(f).viewer) { window.open(downloadUrl(f), '_self'); return } setOpenIdx(i); setShownIdx(i) }} />
         ))}

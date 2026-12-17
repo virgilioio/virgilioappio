@@ -20,6 +20,7 @@ import type { Json } from '@/integrations/supabase/types'
 export type SlackEvent =
   | 'candidate.applied' | 'candidate.stage_changed' | 'candidate.hired' | 'candidate.rejected'
   | 'interview.scheduled' | 'interview.cancelled' | 'scorecard.submitted' | 'scorecard.due'
+  | 'home_task.submitted'
   | 'offer.approval_requested' | 'offer.approval_waiting' | 'offer.approved' | 'offer.sent' | 'offer.signed' | 'offer.declined'
   | 'job.opened' | 'job.closed'
   | 'member.joined' | 'member.profile_incomplete' | 'member.google_broken' | 'member.birthday'
@@ -96,6 +97,9 @@ export const SLACK_EVENTS: SlackEventDef[] = [
   { key: 'scorecard.submitted', group: 'Interviews', label: 'A scorecard is submitted', hint: 'An interviewer sends in their feedback.', when: 'When a scorecard is submitted', icon: ClipboardCheck,
     details: [...CANDIDATE, 'rating', ...SCORECARD_LINKS], roles: TEAM, stages: true,
     message: '{who} submitted a scorecard for {candidate}: {rating}.' },
+  { key: 'home_task.submitted', group: 'Interviews', label: 'A home task is submitted', hint: 'A candidate hands in their home task.', when: 'When a home task is submitted', icon: ClipboardCheck,
+    details: [...CANDIDATE.filter((d) => d !== 'who'), ...SCORECARD_LINKS], roles: TEAM, stages: true,
+    message: '{candidate} handed in their home task for {stage} ({job}).' },
   { key: 'scorecard.due', group: 'Interviews', label: 'A scorecard is due', hint: 'Reminds the interviewer until it’s in.', when: 'When a scorecard is due', icon: ClipboardList,
     details: ['candidate', 'job', 'client', 'department', 'stage', 'interviewer', 'interview_time', ...SCORECARD_LINKS],
     roles: ['interviewer'], stages: true, dmOnly: 'interviewer',
@@ -198,7 +202,7 @@ export function linkLabel(key: SlackDetail, event: SlackEvent | null | undefined
     case 'profile_link': return `Open ${SLACK_DETAILS.candidate.example}'s profile`
     case 'offer_link': return event === 'offer.approval_requested' || event === 'offer.approval_waiting' ? 'Review the offer' : 'See the offer'
     case 'scorecard_link':
-      return event === 'scorecard.submitted' ? 'Read the scorecard' : event === 'scorecard.due' ? 'Open your scorecard' : 'Open the scorecards'
+      return event === 'scorecard.submitted' ? 'Read the scorecard' : event === 'scorecard.due' ? 'Open your scorecard' : event === 'home_task.submitted' ? 'Review the home task' : 'Open the scorecards'
     case 'job_link': return 'Open the job'
     case 'pipeline_link': return 'See the pipeline'
     case 'my_profile_link':
@@ -224,6 +228,7 @@ export function openLabel(event: SlackEvent | null | undefined, dm = false): { l
       return dm ? { label: 'Open your scorecard', where: 'the interviewer’s own scorecard' } : { label: 'Open the scorecards', where: 'the Scorecards tab' }
     case 'interview.cancelled': return { label: 'Open the scorecards', where: 'the Scorecards tab' }
     case 'scorecard.submitted': return { label: 'Read the scorecard', where: 'the Scorecards tab' }
+    case 'home_task.submitted': return { label: 'Review the home task', where: 'the Scorecards tab' }
     case 'candidate.hired': return { label: `Open ${SLACK_DETAILS.candidate.example}'s profile`, where: 'Onboarding' }
     case 'candidate.rejected': return { label: `Open ${SLACK_DETAILS.candidate.example}'s profile`, where: 'Rejection details' }
     case 'job.opened': case 'job.closed': return { label: 'Open the job', where: 'the job page' }

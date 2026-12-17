@@ -112,6 +112,8 @@ import { UnsavedGuard } from "@/components/ui/unsaved-guard";
 import { LinkedInFilled } from "@/components/icons/LinkedInFilled";
 import { useStageInterviewDefaults } from "@/hooks/useStageInterviewDefaults";
 import { refreshQueue } from "@/lib/queueRefresh";
+import { HomeTaskSubmissionPanel } from "@/components/candidates/scorecard/HomeTaskSubmissionPanel";
+import { isHomeTaskStage, useHomeTask, useHomeTaskSettings } from "@/lib/homeTaskTeam";
 
 interface ScorecardSheetProps {
   open: boolean;
@@ -133,7 +135,7 @@ interface ScorecardSheetProps {
   onReject?: () => void;
   scorecardVisibility?: ScorecardVisibility;
   /** The left panel's tab on open ('transcript' from the Scorecards card's Show transcript). */
-  initialTab?: 'resume' | 'transcript';
+  initialTab?: 'resume' | 'transcript' | 'submission';
 }
 
 interface QuestionResponse {
@@ -268,7 +270,7 @@ export function ScorecardSheet({
   onScheduleFollowUp,
   onReject,
   scorecardVisibility = 'private',
-  initialTab = 'resume',
+  initialTab,
 }: ScorecardSheetProps) {
   // No preset rating (interview notes step 5, 2026-11-12): a new scorecard and Gio's
   // draft start with none, so a rating is always the interviewer's own choice.
@@ -398,10 +400,18 @@ export function ScorecardSheet({
     setLeftTab('transcript');
     setTranscriptFocus({ seconds, key: Date.now() });
   };
+  // Home task stages (2026-12-17): the sheet opens on what the candidate
+  // handed in, unless a link asked for another tab.
+  const homeTaskSettings = useHomeTaskSettings(open ? stageInstanceId : null);
+  const isHomeTask = isHomeTaskStage(homeTaskSettings.data?.stageType, homeTaskSettings.data?.mode);
+  const homeTaskQuery = useHomeTask(associationId, stageInstanceId, open && isHomeTask);
+  const handedIn = !!homeTaskQuery.data?.submitted_at;
+  const homeTaskKnown = !homeTaskSettings.isPending && (!isHomeTask || !homeTaskQuery.isPending);
   useEffect(() => {
-    if (open) setLeftTab(initialTab);
-    else setTranscriptFocus(null);
-  }, [open, initialTab]);
+    if (!open) { setTranscriptFocus(null); return; }
+    if (initialTab) setLeftTab(initialTab);
+    else if (homeTaskKnown) setLeftTab(handedIn ? 'submission' : 'resume');
+  }, [open, initialTab, homeTaskKnown, handedIn]);
 
   // Smart questions start from what the candidate already told us (2026-11-12):
   // salary, phone, LinkedIn and location with no saved answer are filled from the
@@ -1567,6 +1577,12 @@ export function ScorecardSheet({
                 <Tabs value={leftTab} onValueChange={setLeftTab} className="flex flex-col h-full">
                   <div className="p-4 shrink-0">
                     <TabsList className="bg-[#ECEAE2] rounded-full p-1 h-auto gap-1">
+                      {isHomeTask && (
+                        <TabsTrigger
+                          value="submission"
+                          className="rounded-full px-3 py-1.5 text-[12.5px] data-[state=active]:bg-white data-[state=active]:shadow-sm"
+                        >Home task</TabsTrigger>
+                      )}
                       <TabsTrigger
                         value="resume"
                         className="rounded-full px-3 py-1.5 text-[12.5px] data-[state=active]:bg-white data-[state=active]:shadow-sm"
@@ -1588,6 +1604,13 @@ export function ScorecardSheet({
                     </TabsList>
                   </div>
                   
+                  {isHomeTask && (
+                    <TabsContent value="submission" className="flex-1 overflow-y-auto m-0">
+                      {resumeCandidateId && (
+                        <HomeTaskSubmissionPanel associationId={associationId} jhsId={stageInstanceId} candidateId={resumeCandidateId} />
+                      )}
+                    </TabsContent>
+                  )}
                   <TabsContent value="resume" className="flex-1 overflow-hidden m-0 p-4">
                     {resumeCandidateId ? (
                       <div className="h-full overflow-y-auto rounded-[12px]">

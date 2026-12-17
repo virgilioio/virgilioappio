@@ -10,6 +10,8 @@ import { BasicsTab } from './stage-config/BasicsTab'
 import { TeamTab } from './stage-config/TeamTab'
 import { AutomationsTab } from './stage-config/AutomationsTab'
 import { ScorecardsTab } from './stage-config/ScorecardsTab'
+import { HomeTaskTab } from './stage-config/HomeTaskTab'
+import { isHomeTaskStage, useHomeTaskSettings } from '@/lib/homeTaskTeam'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabaseClient'
 import { cn } from '@/lib/utils'
@@ -22,10 +24,11 @@ interface StageConfigSheetProps {
   jobId: string
 }
 
-type TabKey = 'basics' | 'team' | 'automations' | 'scorecards'
+type TabKey = 'basics' | 'home_task' | 'team' | 'automations' | 'scorecards'
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: 'basics', label: 'Basics' },
+  { key: 'home_task', label: 'Home task' },
   { key: 'team', label: 'Team' },
   { key: 'automations', label: 'Automations' },
   { key: 'scorecards', label: 'Scorecards' },
@@ -36,6 +39,12 @@ export function StageConfigSheet({ open, onOpenChange, jhsId, jobId }: StageConf
   const [config, setConfig] = useState<StageConfiguration | null>(null)
   const [activeTab, setActiveTab] = useState<TabKey>('scorecards')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
+  // Assessment stages have a Home task tab; done as a home task, Basics leaves
+  // out the interview defaults.
+  const isAssessment = config?.stageType === 'assessment'
+  const homeTask = useHomeTaskSettings(open && isAssessment ? jhsId : null)
+  const homeTaskMode = isAssessment && isHomeTaskStage(config?.stageType, homeTask.data?.mode)
+  const tabs = TABS.filter((t) => t.key !== 'home_task' || isAssessment)
 
   const { data: job } = useQuery({
     queryKey: ['job-org-context', jobId],
@@ -124,7 +133,7 @@ export function StageConfigSheet({ open, onOpenChange, jhsId, jobId }: StageConf
             <div className="flex-1 overflow-y-auto px-7 py-5">
               {/* Tab pills */}
               <div className="flex flex-row gap-1.5 mb-[18px]">
-                {TABS.map((t) => {
+                {tabs.map((t) => {
                   const active = activeTab === t.key
                   return (
                     <button
@@ -151,7 +160,11 @@ export function StageConfigSheet({ open, onOpenChange, jhsId, jobId }: StageConf
                   onSave={handleSaveBasics}
                   onSaveAdditional={handleSaveAdditional}
                   isSaving={updateCustomStageName.isPending}
+                  hideInterviewDefaults={homeTaskMode}
                 />
+              )}
+              {activeTab === 'home_task' && isAssessment && jhsId && (
+                <HomeTaskTab jhsId={jhsId} jobId={jobId} onSaved={() => setLastSavedAt(new Date())} />
               )}
               {activeTab === 'team' && job && jhsId && (
                 <TeamTab jhsId={jhsId} jobId={jobId} organizationId={job.organization_id} />
@@ -185,7 +198,7 @@ export function StageConfigSheet({ open, onOpenChange, jhsId, jobId }: StageConf
               >
                 <Check className="h-3.5 w-3.5" style={{ color: '#12B886' }} />
                 <span>
-                  {updateAdditionalSettings.isPending
+                  {updateAdditionalSettings.isPending || homeTask.save.isPending
                     ? 'Saving…'
                     : lastSavedAt
                       ? `Auto-saved · ${formatDistanceToNow(lastSavedAt, { addSuffix: true })}`

@@ -26,6 +26,7 @@ export function templateSample(candidateName = 'Alex Rivera'): Record<string, st
     'interview.date': 'Tuesday, October 14',
     'interview.time': '10:00 AM CST',
     'stage.booking_link': 'https://app.gogio.io/schedule/sam?t=a1b2c3d4',
+    'stage.assessment_link': 'https://app.gogio.io/task/7K3PQ9MZ2A',
     'sender.booking_link': 'https://app.gogio.io/schedule/sam?t=e5f6g7h8',
     'scheduling.link': 'https://app.gogio.io/schedule/sam?t=a1b2c3d4',
   };

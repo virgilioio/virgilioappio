@@ -59,6 +59,8 @@ export interface QueueItem {
   isOwn?: boolean
   /** Gio has drafted this scorecard from the interview. */
   hasGioDraft?: boolean
+  /** A handed-in home task to review (scored on the same scorecard). */
+  homeTaskId?: string
   applicants?: QueueApplicant[]
 }
 
@@ -100,9 +102,44 @@ export function buildQueue(
 ): QueueItem[] {
   const out: QueueItem[] = []
 
+  // A reviewer who also has an interview scorecard due for that stage sees one row.
+  const ownScorecardDue = new Set(
+    (activities ?? [])
+      .filter((a) => a.type === 'scorecard' && !a.homeTaskId && a.isOwnTask !== false)
+      .map((a) => `${a.associationId}:${a.stageInstanceId}`),
+  )
+
   for (const a of activities ?? []) {
     const jobTitle = cleanJob(a.jobTitle)
-    if (a.type === 'scorecard') {
+    if (a.type === 'scorecard' && a.homeTaskId) {
+      if (ownScorecardDue.has(`${a.associationId}:${a.stageInstanceId}`)) continue
+      const d = days(a.timestamp, now)
+      const urgency: Urgency = d >= 2 ? 'overdue' : d >= 1 ? 'today' : 'normal'
+      const key = `home_task:${a.homeTaskId}`
+      out.push({
+        id: `h-${a.homeTaskId}`,
+        dismissKey: key,
+        dismissKeys: [key],
+        type: 'scorecard',
+        kind: 'scorecard',
+        label: 'Review home task',
+        candidateName: a.candidateName,
+        candidateId: a.candidateId,
+        jobId: a.jobId,
+        jobTitle,
+        context: `${jobTitle} · handed in ${ago(a.timestamp, now)}${a.homeTaskLate ? ', late' : ''}`,
+        href: `/jobs/${a.jobId}?candidate=${a.candidateId}&open=scorecard&stage=${a.stageInstanceId ?? ''}`,
+        urgency,
+        urgencyLabel: d >= 1 ? `waiting ${d}d` : hours(a.timestamp, now) < 1 ? 'just in' : 'today',
+        at: a.timestamp,
+        since: a.timestamp,
+        associationId: a.associationId,
+        stageInstanceId: a.stageInstanceId,
+        stageName: a.stageName,
+        isOwn: true,
+        homeTaskId: a.homeTaskId,
+      })
+    } else if (a.type === 'scorecard') {
       const d = days(a.timestamp, now)
       const urgency: Urgency = d >= 1 ? 'overdue' : 'today'
       const key = `scorecard:${a.associationId ?? a.candidateId}:${a.stageInstanceId ?? ''}:${a.interviewerId ?? ''}`
@@ -346,6 +383,7 @@ export function rowActions(item: QueueItem): QueueAction[] {
           ]
         : [{ id: 'decline', label: 'Open offer', variant: 'primary' }]
     case 'scorecard':
+      if (item.homeTaskId) return [{ id: 'scorecard', label: 'Review home task', variant: 'primary' }]
       if (item.isOwn === false) return [{ id: 'scorecard', label: 'Open scorecards', variant: 'secondary' }]
       return [{ id: 'scorecard', label: item.hasGioDraft ? 'Review draft' : 'Complete scorecard', variant: 'primary' }]
     case 'decision':
