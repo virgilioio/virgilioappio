@@ -35,6 +35,7 @@ const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '';
 const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY');
 const RESUME_MAX_BYTES = 15 * 1024 * 1024;
+const APP_URL = (Deno.env.get('APP_URL') || 'https://app.gogio.io').replace(/\/+$/, '');
 
 const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
@@ -64,16 +65,42 @@ function userClient(authHeader: string): SupabaseClient {
 
 // ---------- me ----------
 
+// The panel's account menu reads the same things the ATS's own menu does:
+// who you are, the workspace and your role in it, your booking link and the
+// credits left this cycle (apollo_credit_status, as useSourcingCredits).
 async function handleMe(ctx: Ctx) {
-  const { data: tenant } = await admin.from('tenants').select('id, name').eq('id', ctx.tenantId).maybeSingle();
-  const { data: profile } = await admin.from('profiles').select('full_name, avatar_url').eq('id', ctx.caller.userId).maybeSingle();
-  const { data: { user } } = await admin.auth.admin.getUserById(ctx.caller.userId);
+  const [{ data: tenant }, { data: profile }, { data: { user } }, { data: member }, { data: booking }, { data: credits }] = await Promise.all([
+    admin.from('tenants').select('id, name').eq('id', ctx.tenantId).maybeSingle(),
+    admin.from('profiles').select('full_name, avatar_url').eq('id', ctx.caller.userId).maybeSingle(),
+    admin.auth.admin.getUserById(ctx.caller.userId),
+    admin.from('members').select('system_role, user_type').eq('user_id', ctx.caller.userId).eq('tenant_id', ctx.tenantId).eq('user_status', 'active').limit(1).maybeSingle(),
+    admin.from('booking_configurations').select('short_code').eq('user_id', ctx.caller.userId).order('created_at', { ascending: true }).limit(1).maybeSingle(),
+    admin.rpc('apollo_credit_status', { p_tenant: ctx.tenantId }),
+  ]);
+  const m = (member ?? {}) as { system_role?: string | null; user_type?: string | null };
+  const role = ctx.caller.platformAdmin || m.user_type === 'platform_admin'
+    ? 'Platform admin'
+    : m.user_type === 'workspace_owner'
+      ? 'Owner'
+      : m.system_role === 'admin'
+        ? 'Admin'
+        : m.user_type === 'external'
+          ? 'External'
+          : 'Member';
+  const code = (booking as { short_code?: string | null } | null)?.short_code ?? null;
+  const st = (Array.isArray(credits) ? credits[0] : credits) as { configured?: boolean; monthly_credits?: number; used?: number } | null;
+  const creditsLeft = st?.configured ? Math.max(0, (st.monthly_credits ?? 0) - (st.used ?? 0)) : null;
+  const p = (profile ?? {}) as { full_name?: string | null; avatar_url?: string | null };
   return {
     user_id: ctx.caller.userId,
     email: user?.email ?? null,
-    full_name: (profile as { full_name?: string } | null)?.full_name ?? null,
+    full_name: p.full_name ?? null,
+    avatar_url: p.avatar_url ?? null,
+    role,
     tenant_id: ctx.tenantId,
     tenant_name: (tenant as { name?: string } | null)?.name ?? null,
+    booking_url: code ? `${APP_URL}/schedule/${code}` : null,
+    credits_left: creditsLeft,
   };
 }
 
