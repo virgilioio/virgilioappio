@@ -391,3 +391,6 @@ verify_jwt = false
 [functions.assessment-public]
 # The candidate's home task page (/task/<code>): view, one-time upload links, hand in. The code is the key.
 verify_jwt = false
+
+[functions.chrome-extension-session]
+verify_jwt = false
