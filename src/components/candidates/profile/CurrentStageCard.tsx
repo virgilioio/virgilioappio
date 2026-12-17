@@ -29,6 +29,9 @@ import { confirmDestructive } from '@/components/ui/confirm-dialog'
 import { IconTip } from '@/components/ui/tooltip'
 import AttendeeDetailsBlock from './primitives/AttendeeDetailsBlock'
 import EditAttendeeEmailDialog from '@/components/candidates/EditAttendeeEmailDialog'
+import { HomeTaskStageCard, type HomeTaskEmailDraft } from './HomeTaskStageCard'
+import { isHomeTaskStage, useHomeTaskSettings } from '@/lib/homeTaskTeam'
+import { Skeleton } from '@/components/ui/skeleton'
 
 interface CurrentStageCardProps {
   stageName: string
@@ -46,6 +49,8 @@ interface CurrentStageCardProps {
   onSchedule?: () => void
   onReschedule?: (bookingId: string) => void
   scorecardsSubmittedCount?: number
+  /** Home-task stages: opens the composer with the home task email. */
+  onSendHomeTask?: (draft: HomeTaskEmailDraft) => void
 }
 
 function daysSince(iso?: string | null): number | null {
@@ -113,7 +118,41 @@ function MenuItem({
   )
 }
 
-export function CurrentStageCard({
+/** An Assessment stage done as a home task gets its own card (2026-12-17);
+ *  every other stage, and a live assessment, is scheduled like an interview. */
+export function CurrentStageCard(props: CurrentStageCardProps) {
+  const isAssessment = props.stageType === 'assessment'
+  const settings = useHomeTaskSettings(isAssessment ? props.jhsId : null)
+  if (isAssessment && settings.isPending) {
+    return (
+      <section className="bg-white border border-virgilio-border rounded-2xl shadow-sm p-5 sm:p-6" aria-busy="true">
+        <Skeleton className="h-5 w-56" />
+        <Skeleton className="mt-4 h-[92px] w-full rounded-[9px]" />
+      </section>
+    )
+  }
+  if (isAssessment && isHomeTaskStage(props.stageType, settings.data?.mode)) {
+    return (
+      <HomeTaskStageCard
+        stageName={props.stageName}
+        jhsId={props.jhsId}
+        candidateId={props.candidateId}
+        jobId={props.jobId}
+        associationId={props.associationId}
+        candidateName={props.candidateName}
+        jobTitle={props.jobTitle}
+        enteredStageAt={props.enteredStageAt}
+        stageWindowStartAt={props.stageWindowStartAt}
+        scorecardsSubmittedCount={props.scorecardsSubmittedCount}
+        onSendHomeTask={props.onSendHomeTask}
+        onSchedule={props.onSchedule}
+      />
+    )
+  }
+  return <InterviewStageCard {...props} />
+}
+
+function InterviewStageCard({
   stageName, stageType, jhsId, candidateId,
   jobId, associationId, candidateName, candidateEmail, candidatePhone, jobTitle,
   enteredStageAt, stageWindowStartAt, onSchedule, onReschedule, scorecardsSubmittedCount,

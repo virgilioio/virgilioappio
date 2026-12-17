@@ -441,7 +441,7 @@ async function replacePlaceholders(
   user: any,
   bookingUrl: string | null,
   stageBookingUrl?: string | null,
-  context?: { clientName?: string | null; organizationName?: string | null; stageName?: string | null; interviewDatetime?: string | null; interviewDate?: string | null; interviewTime?: string | null; salaryRange?: string | null }
+  context?: { clientName?: string | null; organizationName?: string | null; stageName?: string | null; interviewDatetime?: string | null; interviewDate?: string | null; interviewTime?: string | null; salaryRange?: string | null; assessmentLink?: string | null }
 ): Promise<string> {
   // Step 1: Collapse any accidental double braces from legacy content
   let result = collapseDoubleBraces(text);
@@ -506,6 +506,8 @@ async function replacePlaceholders(
     data['stage.booking_link'] = bookingUrl;
   }
   data['scheduling.link'] = data['stage.booking_link'] || data['sender.booking_link'] || '';
+  // Home task (2026-12-17): the candidate's private link for this stage's task.
+  data['stage.assessment_link'] = context?.assessmentLink || '';
   
   // Step 4: Replace all placeholder tokens using whitespace-tolerant regex
   // This matches {{ key }}, {{key}}, {{ key}}, etc.
@@ -950,7 +952,27 @@ const handler = async (req: Request): Promise<Response> => {
     } catch (ctxErr) {
       console.warn('Extra placeholder context failed:', ctxErr);
     }
-    const placeholderCtx = { clientName, organizationName: workspaceName, stageName, interviewDatetime, interviewDate, interviewTime, salaryRange };
+    // Home task link (2026-12-17): only when the email uses it and names the
+    // candidate's application and a home-task stage. Sending it starts the deadline.
+    const usesAssessmentLink = /\{\{\s*stage\.assessment_link\s*\}\}/i.test(
+      `${request.subject || ''} ${request.body_text || ''} ${request.body_html || ''}`,
+    );
+    let assessmentLink: string | null = null;
+    let homeTaskId: string | null = null;
+    if (usesAssessmentLink && request.association_id && request.jhs_id) {
+      const { data: task } = await supabase
+        .from('home_tasks')
+        .select('id, code, closed_at')
+        .eq('association_id', request.association_id)
+        .eq('jhs_id', request.jhs_id)
+        .maybeSingle();
+      if (task && !task.closed_at) {
+        const appUrl = (Deno.env.get('FRONTEND_URL') || 'https://app.gogio.io').replace(/\/$/, '');
+        assessmentLink = `${appUrl}/task/${task.code}`;
+        homeTaskId = task.id;
+      }
+    }
+    const placeholderCtx = { clientName, organizationName: workspaceName, stageName, interviewDatetime, interviewDate, interviewTime, salaryRange, assessmentLink };
 
     // Replace placeholders in subject and body
     const processedSubject = await replacePlaceholders(request.subject, candidateData, jobData, userProfile || user, bookingUrl, stageBookingUrl, placeholderCtx);
@@ -1146,6 +1168,12 @@ const handler = async (req: Request): Promise<Response> => {
     }
 
     console.log('Email sent successfully:', gmailData.id);
+
+    // The home task link went out: its deadline starts now (once per task).
+    if (homeTaskId) {
+      const { error: sentErr } = await supabase.rpc('home_task_mark_sent_as', { _task: homeTaskId, _user: user.id });
+      if (sentErr) console.error('Failed to mark the home task sent:', sentErr.code);
+    }
 
     return new Response(
       JSON.stringify({

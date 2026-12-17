@@ -14,6 +14,8 @@ interface BasicsTabProps {
   onSave: (customName: string | null) => Promise<void>
   onSaveAdditional: (payload: AdditionalSettingsPayload) => Promise<void>
   isSaving: boolean
+  /** A home-task stage isn't scheduled: no interview length or format. */
+  hideInterviewDefaults?: boolean
 }
 
 type Duration = 15 | 30 | 45 | 60 | 90
@@ -100,7 +102,7 @@ function Card({ children, className = '' }: { children: React.ReactNode; classNa
   )
 }
 
-export function BasicsTab({ config, onSave, onSaveAdditional, isSaving }: BasicsTabProps) {
+export function BasicsTab({ config, onSave, onSaveAdditional, isSaving, hideInterviewDefaults = false }: BasicsTabProps) {
   const [customName, setCustomName] = useState(config.customStageName || '')
   const [hasChanges, setHasChanges] = useState(false)
   const [duration, setDuration] = useState<Duration>((config.interviewDurationMinutes as Duration) || 45)
@@ -236,9 +238,10 @@ export function BasicsTab({ config, onSave, onSaveAdditional, isSaving }: Basics
       <section>
         <SectionTitle>Additional settings</SectionTitle>
         <p className="font-inter -mt-1 mb-2.5" style={{ fontSize: 11.5, color: '#8B8F9E' }}>
-          Scheduling defaults and team guidance for this stage.
+          {hideInterviewDefaults ? 'Timing and team guidance for this stage.' : 'Scheduling defaults and team guidance for this stage.'}
         </p>
         <Card>
+          {!hideInterviewDefaults && (<>
           {/* Interview duration */}
           <div>
             <label
@@ -277,8 +280,10 @@ export function BasicsTab({ config, onSave, onSaveAdditional, isSaving }: Basics
             />
           </div>
 
+          </>)}
+
           {/* SLA */}
-          <div className="mt-4 pt-3.5" style={{ borderTop: '1px solid #F1F0EC' }}>
+          <div className={hideInterviewDefaults ? undefined : 'mt-4 pt-3.5'} style={hideInterviewDefaults ? undefined : { borderTop: '1px solid #F1F0EC' }}>
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div

@@ -2077,7 +2077,7 @@ const stageHasAutomation = useMemo(() => {
                               enteredStageAt={enteredStageAt}
                               stageWindowStartAt={stageWindowStartAt}
                               onSchedule={
-                                (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview')
+                                (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview' || currentStage.stage.stage_type === 'assessment')
                                   ? () => {
                                       setOldBookingId(null)
                                       setScheduleStageId(currentStage.jhsId)
@@ -2087,7 +2087,7 @@ const stageHasAutomation = useMemo(() => {
                                   : undefined
                               }
                               onReschedule={
-                                (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview')
+                                (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview' || currentStage.stage.stage_type === 'assessment')
                                   ? (bookingId: string) => {
                                       setOldBookingId(bookingId)
                                       setScheduleStageId(currentStage.jhsId)
@@ -2096,6 +2096,15 @@ const stageHasAutomation = useMemo(() => {
                                     }
                                   : undefined
                               }
+                              onSendHomeTask={(draft) => {
+                                setEmailComposerMode('compose')
+                                setEmailComposerTo(candidate?.email || undefined)
+                                setEmailComposerSubject(draft.subject)
+                                setEmailComposerBody(draft.body)
+                                setEmailComposerCc(undefined)
+                                setEmailComposerReplyToId(undefined)
+                                setEmailComposerOpen(true)
+                              }}
                             />
                           ) : !planStages.length ? (
                             <div className="rounded-2xl border border-virgilio-border bg-white p-6 text-[13px] text-text-secondary shadow-sm">
