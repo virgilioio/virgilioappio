@@ -90,7 +90,7 @@ export function Tile({ t, size = 36, ext }: { t: TypeDef; size?: number; ext?: s
 
 /* ---------------- Card ---------------- */
 
-export function PublicFilesCard({ files }: { files: PublicFile[] }) {
+export function PublicFilesCard({ files, title = 'Files' }: { files: PublicFile[]; title?: string }) {
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   // The last file opened stays in the dialog while it leaves.
   const [shownIdx, setShownIdx] = useState(0)
@@ -102,7 +102,7 @@ export function PublicFilesCard({ files }: { files: PublicFile[] }) {
   return (
     <section style={{ background: '#fff', border: '1px solid #E7E8EE', borderRadius: 14, padding: 16, marginBottom: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'Inter, sans-serif', fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.1em', color: '#8B8F9E' }}>
-        <Paperclip size={11} /> Files
+        <Paperclip size={11} /> {title}
         <span style={{ marginLeft: 'auto', letterSpacing: 0, fontVariantNumeric: 'tabular-nums' }}>{files.length}</span>
       </div>
       <div style={{ marginTop: 8 }}>

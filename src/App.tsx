@@ -108,6 +108,7 @@ const PhoneJobs = lazy(() => import('./components/phone/PhoneJobs'))
 const PhoneJobGlance = lazy(() => import('./components/phone/PhoneJobGlance'))
 const SharedList = lazy(() => import('./pages/SharedList'))
 const PublicDossier = lazy(() => import('./pages/PublicDossier'))
+const PublicHomeTask = lazy(() => import('./pages/PublicHomeTask'))
 const PublicPipeline = lazy(() => import('./pages/PublicPipeline'))
 const OAuthConsent = lazy(() => import('./pages/OAuthConsent'))
 const queryClient = new QueryClient({
@@ -189,6 +190,8 @@ function AppContent() {
         <Route path="/reference-report/:token" element={<PublicReferenceReport />} />
         {/* Public candidate dossier — always client-ready, resolved server-side. */}
         <Route path="/d/:token" element={<PublicDossier />} />
+        {/* A candidate's home task: brief, files, hand in. Code-resolved, no account. */}
+        <Route path="/task/:code" element={<PublicHomeTask />} />
         {/* Gio Sign: a signer's own envelope. Token-resolved, no account. */}
         <Route path="/s/:token" element={<SigningPage />} />
         <Route path="/cp/:token" element={<PublicPipeline />} />
