@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Archive, Briefcase, CircleDot, FileSignature, IdCard, PencilLine, ShieldCheck, Star, User, Workflow } from 'lucide-react'
+import { Archive, ArrowUpRight, Briefcase, CircleDot, FileSignature, IdCard, PencilLine, ShieldCheck, Star, User, Workflow } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -16,6 +16,7 @@ import { AgreementLine } from '@/components/sign/AgreementsCard'
 import { SIGN_SENDING_LIVE, useRecordEnvelopes } from '@/lib/sign/send'
 import { documentDay, documentMeta, usePersonDocuments, type PersonDocument } from '@/lib/os/personDocuments'
 import { COUNTRIES } from '@/constants/countries'
+import { academyPeopleUrl } from '@/lib/academyProfile'
 import { APPS, JOB_SEAT_LABEL, effectiveGrants, roleLabel, usePersonDetails, type Person, type PersonJob } from '@/lib/os/peopleAccess'
 import {
   RATING_WORDS,
@@ -400,8 +401,12 @@ export function LatestAgreementsCard({ person, tenantId, onSeeAll, self }: { per
   )
 }
 
-/** Apps and roles, read-only: what they can open today. Manage opens the Access section (admins). */
-export function AccessSummaryCard({ person, onManage }: { person: Person; onManage?: () => void }) {
+/**
+ * Apps and roles, read-only: what they can open today. Manage opens the Access section
+ * (admins). For someone in Gio Academy (`academy`, 2026-12-17) access is managed there:
+ * the button opens Academy instead and the card says so.
+ */
+export function AccessSummaryCard({ person, onManage, academy }: { person: Person; onManage?: () => void; academy?: boolean }) {
   const grants = effectiveGrants(person)
   return (
     <ProfileCard
@@ -410,13 +415,24 @@ export function AccessSummaryCard({ person, onManage }: { person: Person; onMana
       icon={ShieldCheck}
       tone="purple"
       aside={
-        onManage ? (
+        academy ? (
+          <Button variant="ghost" size="sm" className="bg-[#F1F0EC]" icon={ArrowUpRight} asChild>
+            <a href={academyPeopleUrl()} target="_blank" rel="noopener noreferrer">
+              Open in Gio Academy
+            </a>
+          </Button>
+        ) : onManage ? (
           <Button variant="ghost" size="sm" className="bg-[#F1F0EC]" onClick={onManage}>
             Manage
           </Button>
         ) : undefined
       }
     >
+      {academy && (
+        <p className="mb-3 font-inter text-[12.5px] leading-[1.5] text-[#5A6072]">
+          Managed in Gio Academy: a change there reaches each app, and this list follows.
+        </p>
+      )}
       <InfoRows>
         {APPS.map((app) => {
           const g = grants.find((x) => x.app === app.key)

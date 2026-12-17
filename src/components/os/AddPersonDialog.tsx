@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useQueryClient } from '@tanstack/react-query'
-import { Check, Info, Mail, Send, UserPlus } from 'lucide-react'
+import { ArrowUpRight, Check, GraduationCap, Info, Mail, Send, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { shakeFirstInvalid } from '@/lib/motion'
 import { useMembers } from '@/hooks/useMembers'
 import { useOrgContext } from '@/contexts/OrgContext'
+import { academyPeopleUrl } from '@/lib/academyProfile'
 import { appName, roleLabel, type Bundle } from '@/lib/os/peopleAccess'
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -41,6 +42,9 @@ function FieldLabel({ children, hint, id, htmlFor }: { children: React.ReactNode
  * person's page once they accept (People & Access grants need an account).
  * In Virgilio's workspace an address outside @virgilio.tech joins as an
  * external user (`members_z_external`), which the email field says up front.
+ * Virgilio's own people are added in Gio Academy since 2026-12-17 (Add person there
+ * gives them Gio ATS, Gio Sales and Gio Docs through `access_set`): a @virgilio.tech
+ * address turns the dialog into a pointer at Academy and nothing is sent from here.
  */
 export function AddPersonDialog({
   open,
@@ -73,6 +77,8 @@ export function AddPersonDialog({
 
   const typed = email.trim().toLowerCase()
   const outside = EMAIL.test(typed) && !typed.endsWith(TEAM_DOMAIN)
+  /** One of Virgilio's own people: they're added in Gio Academy, which tells the ATS. */
+  const virgilio = EMAIL.test(typed) && !outside
   // An external user never has a job role, other apps or ATS Admin (GEX01/GEX02): the roles step aside.
   // A send error sits under the roles: bring it into view.
   useEffect(() => {
@@ -95,6 +101,7 @@ export function AddPersonDialog({
       emailRef.current?.focus()
       return
     }
+    if (virgilio) return
     if (!organizationId) {
       setFormError("Your workspace hasn't loaded yet. Try again in a moment.")
       return
@@ -217,81 +224,105 @@ export function AddPersonDialog({
               </p>
             </section>
 
-            {/* 2 · Job role */}
-            <section>
-              <FieldLabel id="add-person-role" hint={outside ? 'Not for external users' : 'Optional · decides their apps'}>
-                Job role
-              </FieldLabel>
-              <div
-                role="radiogroup"
-                aria-labelledby="add-person-role"
-                aria-disabled={outside || undefined}
-                className={`flex flex-col gap-1 transition-opacity duration-hover ${outside ? 'pointer-events-none opacity-45' : ''}`}
-              >
-                {bundles.map((b) => {
-                  const selected = !outside && bundleId === b.id
-                  const line = appsFor(b)
-                    .list.map((g) => `${appName(g.app)} ${roleLabel(g.app, g.role)}`)
-                    .join(' · ')
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={sending || outside}
-                      // A second click clears it: the job role is optional.
-                      onClick={() => setBundleId(selected ? '' : b.id)}
-                      className="gio-pressable flex items-start gap-3 text-left transition-colors duration-hover"
-                      style={{
-                        padding: '9px 12px',
-                        borderRadius: 10,
-                        background: selected ? '#F5EFFF' : '#FFFFFF',
-                        border: `1px solid ${selected ? '#DFCBFB' : '#EDECE6'}`,
-                        boxShadow: selected ? 'inset 0 0 0 1px #DFCBFB' : undefined,
-                      }}
-                    >
-                      <span
-                        aria-hidden
-                        className="mt-[1px] grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full"
-                        style={{ background: selected ? '#6F3FF5' : '#FFFFFF', border: `1px solid ${selected ? '#6F3FF5' : '#D4D2CA'}` }}
-                      >
-                        {selected && <Check className="h-3 w-3 text-white" strokeWidth={3} />}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className={`block truncate font-poppins text-[13px] font-semibold ${selected ? 'text-[#5B21B6]' : 'text-[#1F2230]'}`}>
-                          {b.name}
-                        </span>
-                        {b.description && <span className="line-clamp-2 block font-inter text-[11.5px] text-[#6B7080]">{b.description}</span>}
-                        <span className="mt-0.5 line-clamp-2 block font-inter text-[11.5px] text-[#8B8F9E]">{line}</span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </section>
+            {virgilio ? (
+              <section className="mt-3 rounded-[12px] border border-[#DFCBFB] bg-[#F5EFFF] px-4 py-3.5">
+                <div className="flex items-start gap-3">
+                  <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-[#6F3FF5]">
+                    <GraduationCap className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-poppins text-[13px] font-semibold text-[#1F2230]">Virgilio&apos;s people are added in Gio Academy</p>
+                    <p className="mt-1 font-inter text-[12.5px] leading-[1.5] text-[#5A6072]">
+                      Add person there sets their position, plans and apps in one go: Academy tells Gio ATS, Gio Sales and Gio Docs
+                      which role to give them, and each app sends its own invitation. Nothing is sent from here.
+                    </p>
+                    <Button variant="secondary" size="sm" icon={ArrowUpRight} asChild className="mt-3">
+                      <a href={academyPeopleUrl()} target="_blank" rel="noopener noreferrer">
+                        Open Gio Academy
+                      </a>
+                    </Button>
+                  </div>
+                </div>
+              </section>
+            ) : (
+              <>
+                {/* 2 · Job role */}
+                <section>
+                  <FieldLabel id="add-person-role" hint={outside ? 'Not for external users' : 'Optional · decides their apps'}>
+                    Job role
+                  </FieldLabel>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="add-person-role"
+                    aria-disabled={outside || undefined}
+                    className={`flex flex-col gap-1 transition-opacity duration-hover ${outside ? 'pointer-events-none opacity-45' : ''}`}
+                  >
+                    {bundles.map((b) => {
+                      const selected = !outside && bundleId === b.id
+                      const line = appsFor(b)
+                        .list.map((g) => `${appName(g.app)} ${roleLabel(g.app, g.role)}`)
+                        .join(' · ')
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={sending || outside}
+                          // A second click clears it: the job role is optional.
+                          onClick={() => setBundleId(selected ? '' : b.id)}
+                          className="gio-pressable flex items-start gap-3 text-left transition-colors duration-hover"
+                          style={{
+                            padding: '9px 12px',
+                            borderRadius: 10,
+                            background: selected ? '#F5EFFF' : '#FFFFFF',
+                            border: `1px solid ${selected ? '#DFCBFB' : '#EDECE6'}`,
+                            boxShadow: selected ? 'inset 0 0 0 1px #DFCBFB' : undefined,
+                          }}
+                        >
+                          <span
+                            aria-hidden
+                            className="mt-[1px] grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full"
+                            style={{ background: selected ? '#6F3FF5' : '#FFFFFF', border: `1px solid ${selected ? '#6F3FF5' : '#D4D2CA'}` }}
+                          >
+                            {selected && <Check className="h-3 w-3 text-white" strokeWidth={3} />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className={`block truncate font-poppins text-[13px] font-semibold ${selected ? 'text-[#5B21B6]' : 'text-[#1F2230]'}`}>
+                              {b.name}
+                            </span>
+                            {b.description && <span className="line-clamp-2 block font-inter text-[11.5px] text-[#6B7080]">{b.description}</span>}
+                            <span className="mt-0.5 line-clamp-2 block font-inter text-[11.5px] text-[#8B8F9E]">{line}</span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
 
-            {/* 3 · What they get */}
-            <section className="mt-3 rounded-[12px] border border-[#EDECE6] bg-[#FAFAF7] px-3.5 py-3">
-              <p className="font-poppins text-[12px] font-semibold text-[#1F2230]">What they get</p>
-              <ul className="mt-1.5 space-y-1 font-inter text-[12.5px] text-[#1F2230]">
-                {apps.map((g) => (
-                  <li key={g.app} className="flex items-center justify-between gap-3">
-                    <span>{appName(g.app)}</span>
-                    <span className="text-[#5A6072]">{outside && g.app === 'ats' ? 'External user' : roleLabel(g.app, g.role)}</span>
-                  </li>
-                ))}
-                {!bundle && (
-                  <li className="flex items-center justify-between gap-3">
-                    <span>Jobs</span>
-                    <span className="text-[#5A6072]">{outside ? "Only the ones they're added to" : 'No jobs yet'}</span>
-                  </li>
-                )}
-              </ul>
-              {apps.length > 1 && (
-                <p className="mt-2 font-inter text-[11.5px] leading-[1.45] text-[#6B7080]">Their other apps switch on from their page once they accept.</p>
-              )}
-            </section>
+                {/* 3 · What they get */}
+                <section className="mt-3 rounded-[12px] border border-[#EDECE6] bg-[#FAFAF7] px-3.5 py-3">
+                  <p className="font-poppins text-[12px] font-semibold text-[#1F2230]">What they get</p>
+                  <ul className="mt-1.5 space-y-1 font-inter text-[12.5px] text-[#1F2230]">
+                    {apps.map((g) => (
+                      <li key={g.app} className="flex items-center justify-between gap-3">
+                        <span>{appName(g.app)}</span>
+                        <span className="text-[#5A6072]">{outside && g.app === 'ats' ? 'External user' : roleLabel(g.app, g.role)}</span>
+                      </li>
+                    ))}
+                    {!bundle && (
+                      <li className="flex items-center justify-between gap-3">
+                        <span>Jobs</span>
+                        <span className="text-[#5A6072]">{outside ? "Only the ones they're added to" : 'No jobs yet'}</span>
+                      </li>
+                    )}
+                  </ul>
+                  {apps.length > 1 && (
+                    <p className="mt-2 font-inter text-[11.5px] leading-[1.45] text-[#6B7080]">Their other apps switch on from their page once they accept.</p>
+                  )}
+                </section>
+              </>
+            )}
 
             {formError && (
               <p ref={errorRef} className="mt-3 rounded-[10px] border border-[#F3D0CC] bg-[#FEF4F4] px-3 py-2 font-inter text-[12.5px] text-[#B91C1C]" role="alert">
@@ -303,12 +334,14 @@ export function AddPersonDialog({
           <footer className="flex shrink-0 items-center justify-end gap-3" style={{ padding: '13px 24px', borderTop: '1px solid #F1F0EC', background: '#FAFAF7' }}>
             <div className="hidden min-w-0 flex-1 items-center gap-1.5 sm:flex">
               <Mail className="h-3 w-3 shrink-0 text-[#8B8F9E]" strokeWidth={2} aria-hidden />
-              <span className="truncate font-inter text-[11px] text-[#8B8F9E]">Sent by email · they choose their own password</span>
+              <span className="truncate font-inter text-[11px] text-[#8B8F9E]">
+                {virgilio ? 'Added in Gio Academy · each app emails its own invitation' : 'Sent by email · they choose their own password'}
+              </span>
             </div>
             <Button type="button" variant="secondary" size="md" disabled={sending} onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" form="add-person" variant="primary" size="md" icon={Send} loading={sending}>
+            <Button type="submit" form="add-person" variant="primary" size="md" icon={Send} loading={sending} disabled={virgilio}>
               Send invitation
             </Button>
           </footer>

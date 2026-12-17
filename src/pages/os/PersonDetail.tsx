@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { Briefcase, History, KeyRound, Send, ShieldCheck } from 'lucide-react'
+import { ArrowUpRight, Briefcase, GraduationCap, History, KeyRound, Send, ShieldCheck } from 'lucide-react'
 import { AppInviteLine } from '@/components/os/AppInviteLine'
 import { toast } from 'sonner'
 import { undoToast } from '@/lib/undoToast'
@@ -59,7 +59,7 @@ import { TaxIdsCard } from '@/components/os/TaxIdsCard'
 import { ShippingAddressCard } from '@/components/os/ShippingAddressCard'
 import { TaxAddressCard } from '@/components/os/TaxAddressCard'
 import { AcademyProfileCard } from '@/components/os/AcademyProfileCard'
-import { inAcademy, useAcademyProfile } from '@/lib/academyProfile'
+import { academyPeopleUrl, inAcademy, useAcademyProfile } from '@/lib/academyProfile'
 import { AccountCard } from '@/components/os/AccountCard'
 import { GoogleWorkspaceCard } from '@/components/os/GoogleWorkspaceCard'
 import { ComingUpCard, ToDoCard, UsefulLinksCard } from '@/components/os/MyProfileCards'
@@ -354,7 +354,9 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
       self={self}
     />
   )
-  const renderAccess = () => <AccessSummaryCard person={person} onManage={self ? undefined : () => setTab('access')} />
+  const renderAccess = () => (
+    <AccessSummaryCard person={person} academy={movedToAcademy} onManage={self || movedToAcademy ? undefined : () => setTab('access')} />
+  )
   const renderGeneral = () => <GeneralCard person={person} />
   const renderAgreements = () => <LatestAgreementsCard person={person} tenantId={tenant?.id} self={self} onSeeAll={() => setTab('agreements')} />
 
@@ -538,6 +540,27 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
 
         <TabsContent value="access" className="mt-4 lg:mt-0">
           <div className="max-w-[960px] space-y-4">
+            {movedToAcademy ? (
+              <>
+                <ProfileCard title="Managed in Gio Academy" icon={GraduationCap} tone="purple">
+                  <p className="font-inter text-[13px] leading-[1.5] text-[#1F2230]">
+                    {person.first_name ? `${person.first_name}’s` : 'Their'} apps and roles are set in Gio Academy&apos;s People, where Add
+                    person gave them. A change there reaches Gio ATS, Gio Sales and Gio Docs, and the list here follows.
+                  </p>
+                  <p className="mt-1 font-inter text-[11.5px] text-[#6B7080]">
+                    Gio ATS&apos;s own role (Admin or Member) is among them; job seats stay on each job.
+                  </p>
+                  <Button variant="secondary" size="sm" icon={ArrowUpRight} asChild className="mt-4">
+                    <a href={academyPeopleUrl()} target="_blank" rel="noopener noreferrer">
+                      Open in Gio Academy
+                    </a>
+                  </Button>
+                </ProfileCard>
+                <AccessSummaryCard person={person} academy />
+                {tenant?.id && <DangerZone person={person} tenantId={tenant.id} isSelf={isSelf} />}
+              </>
+            ) : (
+              <>
             {(notEditableReason || error) && (
               <p
                 role={error ? 'alert' : undefined}
@@ -675,6 +698,8 @@ export default function PersonDetailPage({ self = false }: { self?: boolean }) {
             </ProfileCard>
 
             {tenant?.id && <DangerZone person={person} tenantId={tenant.id} isSelf={isSelf} />}
+              </>
+            )}
           </div>
         </TabsContent>
 
