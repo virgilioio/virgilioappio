@@ -1170,8 +1170,11 @@ const handler = async (req: Request): Promise<Response> => {
     console.log('Email sent successfully:', gmailData.id);
 
     // The home task link went out: its deadline starts now (once per task).
+    // home_task_mark_sent_as is the service role's: the sender could read the
+    // task above, so the server records the send on their behalf.
     if (homeTaskId) {
-      const { error: sentErr } = await supabase.rpc('home_task_mark_sent_as', { _task: homeTaskId, _user: user.id });
+      const admin = createClient(supabaseUrl, supabaseServiceKey);
+      const { error: sentErr } = await admin.rpc('home_task_mark_sent_as', { _task: homeTaskId, _user: user?.id ?? null });
       if (sentErr) console.error('Failed to mark the home task sent:', sentErr.code);
     }
 
