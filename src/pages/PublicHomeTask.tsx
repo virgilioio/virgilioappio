@@ -173,6 +173,7 @@ function HomeTaskBody({ code, page, onPage }: { code: string; page: HomeTaskPage
 }
 
 function DueLine({ page }: { page: HomeTaskPage }) {
+  if (page.state === 'closed') return null
   if (!page.due_at) {
     return <p className="mt-3 font-inter text-[13px] text-[#5A6072]">No deadline. Hand it in when it’s ready.</p>
   }
