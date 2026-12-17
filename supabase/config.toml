@@ -390,3 +390,6 @@ verify_jwt = false
 
 [functions.chrome-extension-session]
 verify_jwt = false
+
+[functions.chrome-extension-api]
+verify_jwt = false

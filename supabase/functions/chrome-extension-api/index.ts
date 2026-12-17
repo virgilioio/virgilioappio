@@ -1,0 +1,561 @@
+// chrome-extension-api (Gio for Chrome, phase 1, 2026-12-17)
+//
+// Everything the side panel asks Gio, in one function:
+//   me               who is signed in and which workspace they work in
+//   read_profile     the visible text of a LinkedIn profile -> a structured person
+//   lookup           is this person already in Gio, in which jobs, with what Gio Fit
+//   jobs / stages    open jobs the caller can see, and a job's plan
+//   add              put the person in the talent pool or a job (and queue Gio Fit)
+//   resume           save a PDF as the candidate's resume; Gio re-reads and re-scores
+//   contact_details  find their email, title, history or phone for credits
+//
+// Who: the signed-in person (their own token, callerFromRequest), with the talent
+// pool rule (talentPoolFor). Reads that should follow what they can see in Gio
+// (jobs, stages, associations, candidates) go through a client in their name
+// under RLS; writes go through the service role after those checks, as the
+// app's own paths do (find_candidate_matches, apply_candidate_update,
+// job_entry_stage, fit_analysis_queue, enrich-candidate-profile, enrich-by-linkedin).
+//
+// The older chrome-api-gateway stays for the retired LinkedIn Companion.
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { handlePreflight, corsHeadersFor } from "../_shared/cors.ts";
+import { callerFromRequest, type Caller, TALENT_POOL_REFUSED } from "../_shared/caller.ts";
+import { findExistingCandidate } from "../_shared/matchCandidate.ts";
+import { applyCandidateUpdate } from "../_shared/candidateUpdate.ts";
+import { openaiFetch } from "../_shared/openaiFetch.ts";
+import { AI_MODELS } from "../_shared/aiModels.ts";
+import {
+  PERSON_SYSTEM_PROMPT, PERSON_TOOL, candidateFieldsFrom, normalizeLinkedinUrl,
+  shapePerson, trimPageText, workRowsFrom, type LinkedinPerson,
+} from "../_shared/linkedinProfile.ts";
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '';
+const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY');
+const RESUME_MAX_BYTES = 15 * 1024 * 1024;
+
+const admin = createClient(SUPABASE_URL, SERVICE_KEY);
+
+type Json = Record<string, unknown>;
+
+class Refusal extends Error {
+  constructor(message: string, readonly status: number, readonly code: string) {
+    super(message);
+  }
+}
+
+interface Ctx {
+  caller: Caller;
+  tenantId: string;
+  organizationId: string;
+  /** Reads in the caller's own name, under RLS. */
+  user: SupabaseClient;
+  authHeader: string;
+}
+
+function userClient(authHeader: string): SupabaseClient {
+  return createClient(SUPABASE_URL, ANON_KEY, {
+    global: { headers: { Authorization: authHeader } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+// ---------- me ----------
+
+async function handleMe(ctx: Ctx) {
+  const { data: tenant } = await admin.from('tenants').select('id, name').eq('id', ctx.tenantId).maybeSingle();
+  const { data: profile } = await admin.from('profiles').select('full_name, avatar_url').eq('id', ctx.caller.userId).maybeSingle();
+  const { data: { user } } = await admin.auth.admin.getUserById(ctx.caller.userId);
+  return {
+    user_id: ctx.caller.userId,
+    email: user?.email ?? null,
+    full_name: (profile as { full_name?: string } | null)?.full_name ?? null,
+    tenant_id: ctx.tenantId,
+    tenant_name: (tenant as { name?: string } | null)?.name ?? null,
+  };
+}
+
+// ---------- read_profile ----------
+
+async function handleReadProfile(body: Json) {
+  const url = normalizeLinkedinUrl(typeof body.url === 'string' ? body.url : null);
+  const text = trimPageText(typeof body.text === 'string' ? body.text : '');
+  if (!url) throw new Refusal('This is not a LinkedIn profile page.', 400, 'NOT_A_PROFILE');
+  if (text.length < 40) throw new Refusal('The page has no text to read yet. Scroll to the top of the profile and try again.', 400, 'NO_TEXT');
+  if (!OPENAI_API_KEY) throw new Refusal('Reading profiles is not set up.', 500, 'NOT_CONFIGURED');
+
+  const title = typeof body.title === 'string' ? body.title.slice(0, 200) : '';
+  const resp = await openaiFetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: AI_MODELS.extraction,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: PERSON_SYSTEM_PROMPT },
+        { role: 'user', content: `Profile address: ${url}\nPage title: ${title}\n\nVisible text:\n${text}` },
+      ],
+      tools: [PERSON_TOOL],
+      tool_choice: { type: 'function', function: { name: 'read_linkedin_profile' } },
+      max_tokens: 3000,
+    }),
+  }, 'chrome-extension-api/read_profile', { timeoutMs: 40_000 });
+  if (!resp.ok) {
+    console.error('[chrome-extension-api] read_profile model error:', resp.status, (await resp.text()).slice(0, 300));
+    throw new Refusal('Gio could not read this profile. Try again.', 502, 'READ_FAILED');
+  }
+  const data = await resp.json();
+  const args = data?.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments;
+  let raw: unknown = null;
+  try {
+    raw = typeof args === 'string' ? JSON.parse(args) : args;
+  } catch {
+    raw = null;
+  }
+  if (!raw) throw new Refusal('Gio could not read this profile. Try again.', 502, 'READ_FAILED');
+  const person = shapePerson(raw, url);
+  if (!person.name) throw new Refusal('Gio could not find a name on this page. Open the profile itself and try again.', 422, 'NO_NAME');
+  return { person };
+}
+
+// ---------- lookup ----------
+
+interface JobLine {
+  association_id: string;
+  job_id: string;
+  job_title: string;
+  job_code: string | null;
+  job_status: string | null;
+  stage_name: string | null;
+  status: string | null;
+  fit_score: number | null;
+  fit_at: string | null;
+  fit_state: 'queued' | 'scored' | 'none';
+}
+
+async function jobLines(ctx: Ctx, candidateId: string): Promise<JobLine[]> {
+  // The caller's own view: jobs they can't see don't show.
+  const { data: rows } = await ctx.user
+    .from('job_candidate_associations')
+    .select(`
+      id, job_id, status, current_stage_id, ai_fit_score, ai_fit_generated_at,
+      jobs!inner ( id, title, job_code, status ),
+      job_hiring_stages ( id, custom_stage_name, job_stages ( stage_name ) )
+    `)
+    .eq('candidate_id', candidateId);
+  // deno-lint-ignore no-explicit-any
+  const list = (rows ?? []) as any[];
+  if (!list.length) return [];
+  const { data: queued } = await admin
+    .from('fit_analysis_queue')
+    .select('association_id, status')
+    .in('association_id', list.map((a) => a.id))
+    .in('status', ['pending', 'processing', 'waiting']);
+  const queuedIds = new Set(((queued ?? []) as Array<{ association_id: string }>).map((q) => q.association_id));
+  const order = (s: string | null) => (s === 'active' ? 0 : s === 'offer' ? 1 : s === 'hired' ? 2 : 3);
+  return list
+    .map((a): JobLine => ({
+      association_id: a.id,
+      job_id: a.job_id,
+      job_title: a.jobs?.title ?? 'Untitled job',
+      job_code: a.jobs?.job_code ?? null,
+      job_status: a.jobs?.status ?? null,
+      stage_name: a.job_hiring_stages?.custom_stage_name || a.job_hiring_stages?.job_stages?.stage_name || null,
+      status: a.status ?? null,
+      fit_score: typeof a.ai_fit_score === 'number' ? Math.round(a.ai_fit_score) : null,
+      fit_at: a.ai_fit_generated_at ?? null,
+      fit_state: queuedIds.has(a.id) ? 'queued' : typeof a.ai_fit_score === 'number' ? 'scored' : 'none',
+    }))
+    .sort((x, y) => order(x.status) - order(y.status));
+}
+
+async function candidateView(ctx: Ctx, candidateId: string) {
+  const { data: c } = await ctx.user
+    .from('candidates')
+    .select('id, candidate_name, email, phone, linkedin_url, role_current, current_job_title, company_current, location_city, location_country, apollo_id, apollo_collected_at, enrichment_status')
+    .eq('id', candidateId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (!c) return null;
+  const [{ data: resume }, { data: allowed }, jobs] = await Promise.all([
+    admin.from('candidate_attachments').select('id, file_name, created_at').eq('candidate_id', candidateId).eq('is_resume', true)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    admin.rpc('contact_lookup_allowed', { _user: ctx.caller.userId, _candidate: candidateId }),
+    jobLines(ctx, candidateId),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const row = c as any;
+  return {
+    id: row.id,
+    name: row.candidate_name,
+    email: row.email,
+    phone: row.phone,
+    linkedin_url: row.linkedin_url,
+    title: row.current_job_title ?? row.role_current ?? null,
+    company: row.company_current ?? null,
+    location: [row.location_city, row.location_country].filter(Boolean).join(', ') || null,
+    apollo_collected_at: row.apollo_collected_at ?? null,
+    has_provider_id: !!row.apollo_id,
+    enrichment_status: row.enrichment_status ?? null,
+    resume: resume ? { id: (resume as { id: string }).id, file_name: (resume as { file_name: string }).file_name, at: (resume as { created_at: string }).created_at } : null,
+    can_find_contact_details: allowed === true,
+    jobs,
+    url: jobs.length ? `/jobs/${jobs[0].job_id}/candidates/${row.id}` : `/candidates/${row.id}`,
+  };
+}
+
+async function handleLookup(ctx: Ctx, body: Json) {
+  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+  if (candidateId) {
+    const candidate = await candidateView(ctx, candidateId);
+    return candidate ? { exists: true, candidate } : { exists: false };
+  }
+  const linkedin_url = normalizeLinkedinUrl(typeof body.linkedin_url === 'string' ? body.linkedin_url : null);
+  const email = typeof body.email === 'string' && body.email ? body.email : null;
+  const name = typeof body.name === 'string' && body.name ? body.name : null;
+  const company = typeof body.company === 'string' && body.company ? body.company : null;
+  if (!linkedin_url && !email) throw new Refusal('A LinkedIn address or an email is needed.', 400, 'BAD_REQUEST');
+  const match = await findExistingCandidate(admin, ctx.tenantId, {
+    candidate_name: name, email, linkedin_url, company_current: company,
+  });
+  if (!match) return { exists: false };
+  const candidate = await candidateView(ctx, match.id);
+  // A match the caller can't see in Gio reads as not in Gio for them: nothing to open.
+  return candidate ? { exists: true, candidate, reasons: match.reasons } : { exists: false };
+}
+
+// ---------- jobs / stages ----------
+
+async function handleJobs(ctx: Ctx) {
+  const { data, error } = await ctx.user
+    .from('jobs')
+    .select('id, title, job_code, status, updated_at, organizations ( name )')
+    .eq('status', 'open')
+    .is('deleted_at', null)
+    .order('updated_at', { ascending: false })
+    .limit(300);
+  if (error) throw new Refusal('Gio could not list your jobs.', 500, 'FAILED');
+  // deno-lint-ignore no-explicit-any
+  const rows = (data ?? []) as any[];
+  const ids = rows.map((j) => j.id);
+  const { data: settings } = ids.length
+    ? await admin.from('job_settings').select('job_id, auto_score').in('job_id', ids)
+    : { data: [] };
+  const scoring = new Map(((settings ?? []) as Array<{ job_id: string; auto_score: boolean }>).map((s) => [s.job_id, s.auto_score !== false]));
+  return {
+    jobs: rows.map((j) => ({
+      id: j.id,
+      title: j.title,
+      job_code: j.job_code ?? null,
+      client: j.organizations?.name ?? null,
+      scoring: scoring.get(j.id) ?? true,
+    })),
+  };
+}
+
+async function visibleJob(ctx: Ctx, jobId: string) {
+  const { data: job } = await ctx.user.from('jobs').select('id, title, status, tenant_id').eq('id', jobId).is('deleted_at', null).maybeSingle();
+  if (!job) throw new Refusal('This job is not one you can open.', 404, 'NOT_FOUND');
+  const { data: ok } = await ctx.user.rpc('can_access_job_pipeline', { p_job_id: jobId });
+  if (ok !== true) throw new Refusal('You can see this job but not its pipeline, so you cannot add people to it.', 403, 'NOT_ALLOWED');
+  return job as { id: string; title: string; status: string; tenant_id: string | null };
+}
+
+async function handleStages(ctx: Ctx, body: Json) {
+  const jobId = typeof body.job_id === 'string' ? body.job_id : null;
+  if (!jobId) throw new Refusal('job_id is needed.', 400, 'BAD_REQUEST');
+  await visibleJob(ctx, jobId);
+  const [{ data: rows }, { data: entry }] = await Promise.all([
+    admin.from('job_hiring_stages')
+      .select('id, position, custom_stage_name, job_stages!job_hiring_stages_stage_id_fkey ( stage_name, stage_type )')
+      .eq('job_id', jobId).is('removed_at', null).order('position'),
+    admin.rpc('job_entry_stage', { p_job: jobId }),
+  ]);
+  // deno-lint-ignore no-explicit-any
+  const stages = ((rows ?? []) as any[]).map((s) => ({
+    id: s.id,
+    name: s.custom_stage_name || s.job_stages?.stage_name || 'Stage',
+    type: s.job_stages?.stage_type ?? null,
+    position: s.position,
+  }));
+  return { stages, entry_stage_id: (entry as string | null) ?? stages[0]?.id ?? null };
+}
+
+// ---------- add ----------
+
+async function queueGioFit(jobId: string, associationId: string, jobStatus: string): Promise<'queued' | 'off' | 'closed'> {
+  if (jobStatus !== 'open') return 'closed';
+  const { data: settings } = await admin.from('job_settings').select('auto_score').eq('job_id', jobId).maybeSingle();
+  if ((settings as { auto_score?: boolean } | null)?.auto_score === false) return 'off';
+  const { error } = await admin.from('fit_analysis_queue').upsert(
+    { association_id: associationId, reason: 'initial', priority: 1, status: 'pending', attempts: 0, next_attempt_at: new Date().toISOString(), last_error: null },
+    { onConflict: 'association_id' },
+  );
+  if (error) {
+    console.error('[chrome-extension-api] fit queue insert failed:', error.message);
+    return 'off';
+  }
+  const { error: wakeError } = await admin.rpc('fit_queue_wake');
+  if (wakeError) console.warn('[chrome-extension-api] fit_queue_wake:', wakeError.message);
+  return 'queued';
+}
+
+async function handleAdd(ctx: Ctx, body: Json) {
+  const person = shapePerson(body.person, (body.person as Json | undefined)?.linkedin_url as string | undefined);
+  if (!person.name) throw new Refusal('Gio needs at least a name to add someone.', 400, 'BAD_REQUEST');
+  const target = (body.target ?? {}) as { kind?: string; job_id?: string; stage_id?: string | null };
+  const toJob = target.kind === 'job';
+  if (toJob && typeof target.job_id !== 'string') throw new Refusal('Pick a job.', 400, 'BAD_REQUEST');
+  const job = toJob ? await visibleJob(ctx, target.job_id as string) : null;
+  if (job && job.tenant_id && job.tenant_id !== ctx.tenantId) throw new Refusal('This job belongs to another workspace.', 403, 'NOT_ALLOWED');
+
+  // Same person already in Gio? (find_candidate_matches, the one rule.)
+  const match = await findExistingCandidate(admin, ctx.tenantId, {
+    candidate_name: person.name, email: person.email, phone: person.phone,
+    linkedin_url: person.linkedin_url, company_current: person.current_company,
+  });
+  let candidateId: string;
+  let candidateAction: 'created' | 'updated';
+  if (match) {
+    candidateId = match.id;
+    candidateAction = 'updated';
+    // What their profile shows now, through the one path for outside data.
+    await applyCandidateUpdate(admin, candidateId, 'extension', candidateFieldsFrom(person), { mode: 'refresh', actor: ctx.caller.userId });
+  } else {
+    const { data: created, error } = await admin
+      .from('candidates')
+      .insert({
+        candidate_name: person.name,
+        email: person.email,
+        phone: person.phone,
+        linkedin_url: person.linkedin_url,
+        company_current: person.current_company,
+        role_current: person.current_title,
+        current_job_title: person.current_title,
+        location_city: person.location_city,
+        location_state: person.location_state,
+        location_country: person.location_country,
+        bio: person.about,
+        profile_summary: person.about,
+        skills: person.skills.length ? person.skills : null,
+        source: 'linkedin_extension',
+        organization_id: ctx.organizationId,
+        tenant_id: ctx.tenantId,
+        created_by: ctx.caller.userId,
+        status: 'available',
+      })
+      .select('id')
+      .single();
+    if (error || !created) {
+      console.error('[chrome-extension-api] candidate insert failed:', error?.message);
+      throw new Refusal('Gio could not save this person. Try again.', 500, 'FAILED');
+    }
+    candidateId = (created as { id: string }).id;
+    candidateAction = 'created';
+    // Where each value came from, for the profile's provenance (fill mode: nothing to overwrite).
+    await applyCandidateUpdate(admin, candidateId, 'extension', candidateFieldsFrom(person), { mode: 'fill', actor: ctx.caller.userId });
+  }
+
+  // Their positions, only when Gio has none yet (a resume's history wins).
+  const rows = workRowsFrom(candidateId, person);
+  if (rows.length) {
+    const { count } = await admin.from('candidate_work_experience').select('id', { count: 'exact', head: true }).eq('candidate_id', candidateId);
+    if ((count ?? 0) === 0) {
+      const { error } = await admin.from('candidate_work_experience').insert(rows);
+      if (error) console.warn('[chrome-extension-api] work history insert failed:', error.message);
+    }
+  }
+  if (person.skills.length && candidateAction === 'updated') {
+    const { data: row } = await admin.from('candidates').select('skills').eq('id', candidateId).maybeSingle();
+    const have = (row as { skills?: string[] | null } | null)?.skills ?? [];
+    if (!have.length) await admin.from('candidates').update({ skills: person.skills }).eq('id', candidateId);
+  }
+
+  let association: { id: string; action: 'added' | 'already_in_job'; fit: 'queued' | 'off' | 'closed' | 'has_score' } | null = null;
+  if (job) {
+    const { data: existing } = await admin
+      .from('job_candidate_associations')
+      .select('id, ai_fit_score')
+      .eq('job_id', job.id)
+      .eq('candidate_id', candidateId)
+      .maybeSingle();
+    if (existing) {
+      association = { id: (existing as { id: string }).id, action: 'already_in_job', fit: typeof (existing as { ai_fit_score?: number | null }).ai_fit_score === 'number' ? 'has_score' : 'off' };
+    } else {
+      let stageId: string | null = typeof target.stage_id === 'string' ? target.stage_id : null;
+      if (stageId) {
+        const { data: stage } = await admin.from('job_hiring_stages').select('id').eq('id', stageId).eq('job_id', job.id).is('removed_at', null).maybeSingle();
+        if (!stage) throw new Refusal('That stage is not in this job any more.', 400, 'BAD_REQUEST');
+      } else {
+        const { data: entry } = await admin.rpc('job_entry_stage', { p_job: job.id });
+        stageId = (entry as string | null) ?? null;
+      }
+      const { data: created, error } = await admin
+        .from('job_candidate_associations')
+        .insert({
+          job_id: job.id,
+          candidate_id: candidateId,
+          current_stage_id: stageId,
+          status: 'active',
+          added_by: ctx.caller.userId,
+          entered_stage_at: new Date().toISOString(),
+        })
+        .select('id')
+        .single();
+      if (error || !created) {
+        console.error('[chrome-extension-api] association insert failed:', error?.message);
+        throw new Refusal('Gio saved the person but could not add them to the job. Open the job and add them there.', 500, 'FAILED');
+      }
+      const id = (created as { id: string }).id;
+      association = { id, action: 'added', fit: await queueGioFit(job.id, id, job.status) };
+    }
+  }
+
+  const candidate = await candidateView(ctx, candidateId);
+  return { candidate_id: candidateId, candidate_action: candidateAction, association, candidate };
+}
+
+// ---------- resume ----------
+
+function decodeBase64(data: string): Uint8Array {
+  const clean = data.includes(',') ? data.slice(data.indexOf(',') + 1) : data;
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function handleResume(ctx: Ctx, body: Json) {
+  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+  const filename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim().slice(0, 160) : 'resume.pdf';
+  const data = typeof body.file_base64 === 'string' ? body.file_base64 : '';
+  if (!candidateId || !data) throw new Refusal('candidate_id and the file are needed.', 400, 'BAD_REQUEST');
+  const { data: visible } = await ctx.user.from('candidates').select('id, candidate_name').eq('id', candidateId).is('deleted_at', null).maybeSingle();
+  if (!visible) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
+
+  let bytes: Uint8Array;
+  try {
+    bytes = decodeBase64(data);
+  } catch {
+    throw new Refusal('The file could not be read.', 400, 'BAD_REQUEST');
+  }
+  if (bytes.length < 100) throw new Refusal('The file is empty.', 400, 'BAD_REQUEST');
+  if (bytes.length > RESUME_MAX_BYTES) throw new Refusal('The file is over 15 MB.', 400, 'TOO_LARGE');
+  const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  if (!isPdf) throw new Refusal('Only PDF resumes can be added from here.', 400, 'NOT_PDF');
+
+  const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
+  const path = `${candidateId}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.pdf`;
+  const { error: upErr } = await admin.storage.from('candidate-attachments').upload(path, bytes, { contentType: 'application/pdf', upsert: false });
+  if (upErr) {
+    console.error('[chrome-extension-api] resume upload failed:', upErr.message);
+    throw new Refusal('Gio could not save the file. Try again.', 500, 'FAILED');
+  }
+  const { data: previous } = await admin.from('candidate_attachments').select('id, file_url').eq('candidate_id', candidateId).eq('is_resume', true);
+  const { data: attachment, error: insErr } = await admin
+    .from('candidate_attachments')
+    .insert({
+      candidate_id: candidateId, file_name: safeName, file_url: path, file_size_bytes: bytes.length,
+      file_type: 'application/pdf', uploaded_by: ctx.caller.userId, is_resume: true,
+    })
+    .select('id')
+    .single();
+  if (insErr || !attachment) {
+    await admin.storage.from('candidate-attachments').remove([path]);
+    console.error('[chrome-extension-api] attachment insert failed:', insErr?.message);
+    throw new Refusal('Gio could not save the file. Try again.', 500, 'FAILED');
+  }
+  // A new resume is the new truth, as the profile's Replace does.
+  const old = (previous ?? []) as Array<{ id: string; file_url: string | null }>;
+  if (old.length) {
+    await admin.from('candidate_attachments').delete().in('id', old.map((o) => o.id));
+    const paths = old.map((o) => o.file_url).filter((p): p is string => !!p);
+    if (paths.length) await admin.storage.from('candidate-attachments').remove(paths);
+  }
+  // Gio re-reads it and re-scores every active job; the panel follows enrichment_status.
+  fetch(`${SUPABASE_URL}/functions/v1/enrich-candidate-profile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
+    body: JSON.stringify({ candidateId, rescoreAllJobs: true }),
+  }).catch((e) => console.error('[chrome-extension-api] enrich start failed:', e));
+  return { attachment_id: (attachment as { id: string }).id, file_name: safeName, replaced: old.length > 0 };
+}
+
+// ---------- contact_details ----------
+
+async function handleContactDetails(ctx: Ctx, body: Json) {
+  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+  if (!candidateId) throw new Refusal('candidate_id is needed.', 400, 'BAD_REQUEST');
+  const phone = body.phone === true;
+  // The caller's own token: enrich-by-linkedin decides who may spend credits on whom.
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/enrich-by-linkedin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: ANON_KEY, Authorization: ctx.authHeader },
+    body: JSON.stringify({ candidate_ids: [candidateId], ...(phone ? { with_phone: true, phone_only: true } : {}) }),
+  });
+  const text = await res.text();
+  let payload: Json = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = {};
+  }
+  const candidate = await candidateView(ctx, candidateId);
+  return { status: res.status, result: payload, candidate };
+}
+
+// ---------- router ----------
+
+serve(async (req) => {
+  const pre = handlePreflight(req);
+  if (pre) return pre;
+  const cors = corsHeadersFor(req.headers.get('Origin') ?? req.headers.get('origin') ?? undefined);
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+  if (req.method !== 'POST') return json({ error: 'Method not allowed', error_code: 'METHOD' }, 405);
+
+  try {
+    let body: Json = {};
+    try {
+      body = (await req.json()) as Json;
+    } catch {
+      body = {};
+    }
+    const action = typeof body.action === 'string' ? body.action : new URL(req.url).searchParams.get('action');
+
+    const caller = await callerFromRequest(req, admin);
+    if (!caller) return json({ error: 'Sign in first.', error_code: 'SIGN_IN' }, 401);
+    if (caller.memberships.length === 0) {
+      return json({ error: 'This account is not an active member of a workspace.', error_code: 'NO_WORKSPACE' }, 403);
+    }
+    const membership = caller.memberships.find((m) => m.talent_pool) ?? null;
+    if (!membership) return json({ error: TALENT_POOL_REFUSED, error_code: 'TALENT_POOL' }, 403);
+    const ctx: Ctx = {
+      caller,
+      tenantId: membership.tenant_id,
+      organizationId: membership.organization_id,
+      user: userClient(req.headers.get('Authorization') ?? ''),
+      authHeader: req.headers.get('Authorization') ?? '',
+    };
+
+    switch (action) {
+      case 'me': return json(await handleMe(ctx));
+      case 'read_profile': return json(await handleReadProfile(body));
+      case 'lookup': return json(await handleLookup(ctx, body));
+      case 'jobs': return json(await handleJobs(ctx));
+      case 'stages': return json(await handleStages(ctx, body));
+      case 'add': return json(await handleAdd(ctx, body));
+      case 'resume': return json(await handleResume(ctx, body));
+      case 'contact_details': return json(await handleContactDetails(ctx, body));
+      default:
+        return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
+    }
+  } catch (err) {
+    if (err instanceof Refusal) return json({ error: err.message, error_code: err.code }, err.status);
+    console.error('[chrome-extension-api] failed:', err);
+    return json({ error: 'Something went wrong on Gio\'s side.', error_code: 'FAILED' }, 500);
+  }
+});
