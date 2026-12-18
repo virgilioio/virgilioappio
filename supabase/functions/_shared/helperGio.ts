@@ -10,6 +10,8 @@
  * - A prompt's criteria: what the Find page builds from generate-job-spec.
  */
 
+import { countryName, normKey, parseLocations } from './findCriteria.ts'
+
 export interface AskPerson {
   name: string | null
   headline: string | null
@@ -362,22 +364,44 @@ export interface FindRow {
   linkedin_url: string | null
   /** What was checked on an Apollo preview: yes / close / no per part. */
   checks: Record<string, string | null> | null
+  country: string | null
+  /** In the search's places: true / false, null when the search names none or the row has no country. */
+  in_place: boolean | null
 }
 
 export interface FindSummary {
   rows: FindRow[]
-  counts: { gio: number; pdl: number; apollo: number; total: number }
+  /** outside: people whose country is known and is not one of the search's places. */
+  counts: { gio: number; pdl: number; apollo: number; total: number; outside: number }
+}
+
+/** The countries a search is for, as Find names them ("United States", "Canada"); empty when it has none. */
+export function placesOf(criteria: unknown): string[] {
+  const c = criteria && typeof criteria === 'object' ? (criteria as Record<string, unknown>) : {}
+  return parseLocations(c.locations).countries
+}
+
+/** Whether a person's country is one of the places; null when either side is unknown. */
+export function inPlaces(country: string | null | undefined, places: string[]): boolean | null {
+  if (!places.length || !country) return null
+  const key = normKey(countryName(country) ?? country)
+  return places.some((p) => normKey(countryName(p) ?? p) === key)
 }
 
 const nameOf = (c: Record<string, unknown>): string =>
   clean(c.candidate_name, 120) ?? clean(c.full_name, 120) ?? clean(c.name, 120) ?? 'Unnamed'
 
-/** The first rows of a sourcing-search answer, in its lanes, for the panel. */
-export function summarizeFind(candidates: unknown, limit = 10): FindSummary {
+/**
+ * The first rows of a sourcing-search answer, in its lanes, for the panel.
+ * With the search's places (a job's countries), people known to be outside
+ * them go after everyone else and are counted, so a search for a job in the
+ * US and Canada never opens with the pool's people from elsewhere.
+ */
+export function summarizeFind(candidates: unknown, limit = 10, places: string[] = []): FindSummary {
   const list = Array.isArray(candidates) ? (candidates as Array<Record<string, unknown>>) : []
   const seen = new Set<string>()
-  const rows: FindRow[] = []
-  const counts = { gio: 0, pdl: 0, apollo: 0, total: 0 }
+  const all: FindRow[] = []
+  const counts = { gio: 0, pdl: 0, apollo: 0, total: 0, outside: 0 }
   for (const c of list) {
     const src = typeof c.display_source === 'string' ? c.display_source : typeof c.source === 'string' ? c.source : 'apollo'
     const lane: FindLane = src === 'pdl' ? 'pdl' : src === 'apollo' ? 'apollo' : 'gio'
@@ -386,10 +410,12 @@ export function summarizeFind(candidates: unknown, limit = 10): FindSummary {
     seen.add(key)
     counts[lane]++
     counts.total++
-    if (rows.length >= limit) continue
+    const country = clean(c.location_country, 80)
+    const in_place = inPlaces(country, places)
+    if (in_place === false) counts.outside++
     const place = [c.location_city, c.location_state, c.location_country].filter((x): x is string => typeof x === 'string' && !!x.trim()).join(', ')
     const checks = c.checks && typeof c.checks === 'object' ? (c.checks as Record<string, unknown>) : null
-    rows.push({
+    all.push({
       key,
       lane,
       name: nameOf(c),
@@ -403,7 +429,10 @@ export function summarizeFind(candidates: unknown, limit = 10): FindSummary {
       checks: checks
         ? Object.fromEntries(['title', 'place', 'seniority', 'skills', 'company'].map((k) => [k, typeof checks[k] === 'string' ? (checks[k] as string) : null]))
         : null,
+      country,
+      in_place,
     })
   }
+  const rows = [...all.filter((r) => r.in_place !== false), ...all.filter((r) => r.in_place === false)].slice(0, limit)
   return { rows, counts }
 }

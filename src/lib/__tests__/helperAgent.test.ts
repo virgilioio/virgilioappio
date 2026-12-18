@@ -35,7 +35,7 @@ import {
   type AgentJob,
   type Names,
   type PendingAsk,
-  type Permission,
+  type Permission, listJobFrom, placesFrom,
 } from '../../../supabase/functions/_shared/helperAgent'
 
 const job: AgentJob = {
@@ -202,6 +202,8 @@ describe('prompt', () => {
     expect(p).toContain('sixth person')
     expect(p).toContain('PAGE NOW')
     expect(p).toContain('pick_people')
+    expect(p).toContain('mode "job"')
+    expect(p).toContain('Pick only people in the search\'s places')
     expect(p).toContain('Never invent')
     expect(p).toContain('IN GIO: yes, candidate id c1')
     expect(p).toContain('Gio Fit 78')
@@ -253,14 +255,14 @@ describe('messages in a thread', () => {
 
 describe('lists', () => {
   const rows = listRowsFrom([
-    { key: 'a', name: 'Ana Ruiz', title: 'Designer', company: 'Kavak', location: 'Mexico City', lane: 'gio', candidate_id: 'c1', linkedin_url: null, match_score: 82.4 },
+    { key: 'a', name: 'Ana Ruiz', title: 'Designer', company: 'Kavak', location: 'Mexico City', lane: 'gio', candidate_id: 'c1', linkedin_url: null, match_score: 82.4, country: 'Mexico', in_place: false },
     { key: 'b', name: '  Luis   Mora ', title: null, company: null, location: null, lane: 'apollo', candidate_id: null, linkedin_url: 'https://www.linkedin.com/in/luis/', match_score: null },
     { name: 'No key' },
   ])
   it('cleans the rows and keeps the keys', () => {
     expect(rows).toHaveLength(3)
-    expect(rows[0]).toMatchObject({ key: 'a', name: 'Ana Ruiz', match_score: 82, candidate_id: 'c1' })
-    expect(rows[1]).toMatchObject({ key: 'b', name: 'Luis Mora', lane: 'apollo', match_score: null })
+    expect(rows[0]).toMatchObject({ key: 'a', name: 'Ana Ruiz', match_score: 82, candidate_id: 'c1', country: 'Mexico', in_place: false })
+    expect(rows[1]).toMatchObject({ key: 'b', name: 'Luis Mora', lane: 'apollo', match_score: null, country: null, in_place: null })
     expect(rows[2].key).toBe('row-2')
     expect(listRowsFrom('nope')).toEqual([])
   })
@@ -276,6 +278,16 @@ describe('lists', () => {
     expect(stepLabel('pick_people', {}, names)).toBe('Picking people')
     expect(stepDetail('pick_people', {}, { picked: 3 }, names)).toBe('3 picked')
     expect(stepDetail('pick_people', {}, { picked: 0 }, names)).toBe('Nobody picked')
+  })
+  it('a search for a job is named for the job and counts people outside its places', () => {
+    expect(stepLabel('find_people', { mode: 'job', job_id: 'job-1' }, names)).toBe('Searching for Head of Design')
+    expect(stepDetail('find_people', { mode: 'job' }, { counts: { total: 12, gio: 3, outside: 9 } }, names)).toBe('12 people found, 3 already in Gio, 9 outside the places')
+    const tool = AGENT_TOOLS.find((t) => t.name === 'find_people')!
+    expect((tool.input_schema.properties as Record<string, { enum?: string[] }>).mode.enum).toEqual(['job', 'similar', 'prompt'])
+    expect(tool.input_schema.required).toContain('job_id')
+    expect(listJobFrom({ id: 'job-1', title: 'Head of Design', job_code: 'VG-7K3P' })).toEqual({ id: 'job-1', title: 'Head of Design', job_code: 'VG-7K3P' })
+    expect(listJobFrom({ title: 'no id' })).toBeNull()
+    expect(placesFrom(['United States', 'Canada', 7, ''])).toEqual(['United States', 'Canada'])
   })
 })
 

@@ -9,7 +9,7 @@
 //   resume           save a PDF as the candidate's resume; Gio re-reads and re-scores
 //   contact_details  find their email, title, history or phone for credits
 //   ask              Gio answers about the person on screen (phase 2, 2026-12-18)
-//   find_create      a Find search from the profile (people like this one) or a prompt
+//   find_create      a Find search for a job (the job's own criteria), from the profile (people like this one) or a prompt
 //   find_run         run it and hand the panel the first rows and the Find page link
 //
 // Who: the signed-in person (their own token, callerFromRequest), with the talent
@@ -33,7 +33,7 @@ import {
   shapePerson, trimPageText, workRowsFrom, type LinkedinPerson,
 } from "../_shared/linkedinProfile.ts";
 import {
-  ASK_HISTORY_TURNS, askContext, askSystemPrompt, criteriaFromSpec, similarSeed, summarizeFind,
+  ASK_HISTORY_TURNS, askContext, askSystemPrompt, criteriaFromSpec, placesOf, similarSeed, summarizeFind,
   type AskDossier, type AskJob,
 } from "../_shared/helperGio.ts";
 
@@ -673,13 +673,41 @@ async function handleAsk(ctx: Ctx, body: Json) {
 
 // ---------- find ----------
 
+/** A search for a job is the Find page's own: the job's title, places, skills with their tiers, seniority and years (2026-12-18). */
+async function handleFindCreateForJob(ctx: Ctx, jobId: string) {
+  const job = await visibleJob(ctx, jobId);
+  const { data: jobRow } = await ctx.user.from('jobs').select('job_code').eq('id', jobId).maybeSingle();
+  // create-sourcing-project-from-job reuses the job's active search and starts a run on a new one.
+  const created = await callAsCaller(ctx, 'create-sourcing-project-from-job', { job_id: jobId });
+  const id = (created.data as { id?: string }).id;
+  if (created.status >= 400 || !id) {
+    console.error('[chrome-extension-api] create-sourcing-project-from-job:', created.status, JSON.stringify(created.data).slice(0, 300));
+    if (created.status === 403) throw new Refusal(TALENT_POOL_REFUSED, 403, 'TALENT_POOL');
+    throw new Refusal('Gio could not start the search for this job. Try again.', 502, 'FIND_FAILED');
+  }
+  const { data: project } = await admin.from('sourcing_projects').select('name, search_criteria').eq('id', id).maybeSingle();
+  const criteria = ((project as { search_criteria?: Json } | null)?.search_criteria ?? {}) as Json;
+  return {
+    project_id: id,
+    name: (project as { name?: string } | null)?.name ?? `Sourcing - ${job.title}`,
+    criteria,
+    url: `/find/${id}`,
+    job: { id: job.id, title: job.title, job_code: (jobRow as { job_code?: string | null } | null)?.job_code ?? null },
+    places: placesOf(criteria),
+  };
+}
+
 async function handleFindCreate(ctx: Ctx, body: Json) {
   let name: string;
   let description: string;
   let criteria: Record<string, unknown>;
   let specData: Json | undefined;
-  const mode = body.mode === 'prompt' ? 'prompt' : 'similar';
+  const mode = body.mode === 'prompt' ? 'prompt' : body.mode === 'job' ? 'job' : 'similar';
 
+  if (mode === 'job') {
+    if (typeof body.job_id !== 'string') throw new Refusal('job_id is needed for a search for a job.', 400, 'BAD_REQUEST');
+    return await handleFindCreateForJob(ctx, body.job_id);
+  }
   if (mode === 'prompt') {
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1500) : '';
     if (prompt.length < 4) throw new Refusal('Describe who you are looking for.', 400, 'BAD_REQUEST');
@@ -740,7 +768,7 @@ async function handleFindCreate(ctx: Ctx, body: Json) {
     if (created.status === 403) throw new Refusal(TALENT_POOL_REFUSED, 403, 'TALENT_POOL');
     throw new Refusal('Gio could not start the search. Try again.', 502, 'FIND_FAILED');
   }
-  return { project_id: id, name, criteria, url: `/find/${id}` };
+  return { project_id: id, name, criteria, url: `/find/${id}`, job: null, places: placesOf(criteria) };
 }
 
 async function handleFindRun(ctx: Ctx, body: Json) {
@@ -752,8 +780,11 @@ async function handleFindRun(ctx: Ctx, body: Json) {
     console.error('[chrome-extension-api] sourcing-search:', ran.status, JSON.stringify(ran.data).slice(0, 300));
     throw new Refusal('The search did not finish. Open it in Gio to see what came in.', 502, 'FIND_FAILED');
   }
-  const summary = summarizeFind(ran.data.candidates, 10);
-  return { project_id: projectId, url: `/find/${projectId}`, ...summary };
+  // The search's places (a job's countries): people outside them go last and are counted.
+  const { data: project } = await admin.from('sourcing_projects').select('search_criteria').eq('id', projectId).maybeSingle();
+  const places = placesOf((project as { search_criteria?: unknown } | null)?.search_criteria);
+  const summary = summarizeFind(ran.data.candidates, 10, places);
+  return { project_id: projectId, url: `/find/${projectId}`, places, ...summary };
 }
 
 // ---------- router ----------

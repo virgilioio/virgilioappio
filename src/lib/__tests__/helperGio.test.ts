@@ -8,6 +8,8 @@ import {
   openJobsBlock,
   personBlock,
   similarSeed,
+  inPlaces,
+  placesOf,
   summarizeFind,
   type AskPerson,
 } from '../../../supabase/functions/_shared/helperGio'
@@ -163,10 +165,35 @@ describe('Find results for the panel', () => {
       ],
       2,
     )
-    expect(out.counts).toEqual({ gio: 1, pdl: 1, apollo: 1, total: 3 })
+    expect(out.counts).toEqual({ gio: 1, pdl: 1, apollo: 1, total: 3, outside: 0 })
+    expect(out.rows[0]).toMatchObject({ country: 'Mexico', in_place: null })
     expect(out.rows).toHaveLength(2)
     expect(out.rows[0]).toMatchObject({ key: 'c1', lane: 'gio', name: 'Ana', title: 'Designer', company: 'Kavak', location: 'CDMX, Mexico', match_score: 81, candidate_id: 'c1' })
     expect(out.rows[1]).toMatchObject({ lane: 'pdl', name: 'Luis', title: 'Product Designer', match_score: 66 })
+  })
+
+  it('with a job\'s places, people outside them go last and are counted', () => {
+    expect(placesOf({ locations: ['United States', 'Toronto, CA', 'Remote'] })).toEqual(['United States', 'Canada'])
+    expect(placesOf(null)).toEqual([])
+    expect(inPlaces('Mexico', ['United States', 'Canada'])).toBe(false)
+    expect(inPlaces('US', ['United States', 'Canada'])).toBe(true)
+    expect(inPlaces('Canada', ['United States', 'Canada'])).toBe(true)
+    expect(inPlaces(null, ['United States'])).toBeNull()
+    expect(inPlaces('Mexico', [])).toBeNull()
+    const out = summarizeFind(
+      [
+        { id: 'c1', candidate_id: 'c1', candidate_name: 'Ana', location_country: 'Mexico', match_score: 90, display_source: 'internal' },
+        { id: 'c2', candidate_id: 'c2', candidate_name: 'Bob', location_country: 'United States', match_score: 70, display_source: 'internal' },
+        { apollo_id: 'a1', name: 'Maria', display_source: 'apollo' },
+        { id: 'c3', candidate_id: 'c3', candidate_name: 'Carla', location_country: 'MX', match_score: 60, display_source: 'internal' },
+      ],
+      2,
+      ['United States', 'Canada'],
+    )
+    expect(out.counts).toEqual({ gio: 3, pdl: 0, apollo: 1, total: 4, outside: 2 })
+    expect(out.rows.map((r) => r.name)).toEqual(['Bob', 'Maria'])
+    expect(out.rows[0].in_place).toBe(true)
+    expect(out.rows[1].in_place).toBeNull()
   })
 
   it('keeps an Apollo preview\'s checks and never a score', () => {

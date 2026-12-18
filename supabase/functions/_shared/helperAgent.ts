@@ -60,6 +60,9 @@ export interface ListRow {
   candidate_id: string | null
   linkedin_url: string | null
   match_score: number | null
+  country: string | null
+  /** In the search's places: false when known to be outside them, null when nothing says. */
+  in_place: boolean | null
 }
 
 export interface ListPick {
@@ -72,10 +75,14 @@ export interface ListData {
   project_id: string
   name: string
   url: string
-  counts: { gio: number; pdl: number; apollo: number; total: number }
+  counts: { gio: number; pdl: number; apollo: number; total: number; outside: number }
   rows: ListRow[]
   title: string | null
   picks: ListPick[] | null
+  /** The job the search is for, when it is one job's own search. */
+  job: { id: string; title: string; job_code: string | null } | null
+  /** The countries the search is for, as Find names them. */
+  places: string[]
 }
 
 export interface Step {
@@ -252,9 +259,9 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'find_people',
-    'Search for people with Gio Find: mode "similar" looks for people like the person on the page (or like candidate_id), mode "prompt" from a description ("Senior Android engineers in Mexico, fintech"). Makes a Find search in Gio and runs it: answers with the first rows (each with a key; people already in Gio with a match score, then new people) and the search\'s page. The panel shows the rows as a list the recruiter can save to a job. Takes a minute or two.',
-    { mode: { type: 'string', enum: ['similar', 'prompt'] }, prompt: SN, candidate_id: SN },
-    ['mode', 'prompt', 'candidate_id'],
+    'Search for people with Gio Find. mode "job" with job_id searches for a job with the job\'s own criteria (title, its countries, must-have skills, seniority, years): always this when the search is for a job. mode "similar" looks for people like the person on the page (or like candidate_id). mode "prompt" from a description ("Senior Android engineers in Mexico, fintech"), only for a search that belongs to no job; name the countries in it. Makes a Find search in Gio and runs it: answers with the first rows (each with a key, a country and in_place; people already in Gio with a match score, then new people), the search\'s places, how many people are outside them, and the search\'s page. The panel shows the rows as a list the recruiter can save to a job. Takes a minute or two.',
+    { mode: { type: 'string', enum: ['job', 'similar', 'prompt'] }, job_id: SN, prompt: SN, candidate_id: SN },
+    ['mode', 'job_id', 'prompt', 'candidate_id'],
   ),
   tool(
     'pick_people',
@@ -365,7 +372,8 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- A message may tag jobs with @: their briefs come with the message (details, plan with stage ids, who is in each stage, team). Use them; do not call job_brief again for a tagged job.',
     '- Pick the right job on evidence: the person\'s title, skills and place against each job\'s must-haves, place and years. When two jobs fit, say which and why; when none fits, say so and add nobody.',
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
-    '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
+    '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it.',
+    '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
     '- You cannot open LinkedIn pages, send messages, connection requests or InMails, or write to anyone. If asked, do what you can in Gio and say what is left. You may draft a message as text when asked.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
@@ -560,6 +568,7 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
     case 'add_to_gio':
       return input.target === 'job' ? `Adding ${who(names, input)} to ${jobName(names, input.job_id)}` : `Adding ${who(names, input)} to the talent pool`
     case 'find_people':
+      if (input.mode === 'job') return `Searching for ${jobName(names, input.job_id)}`
       return input.mode === 'prompt' && typeof input.prompt === 'string' ? `Searching: ${input.prompt.slice(0, 80)}` : `Searching for people like ${names.person ?? 'this one'}`
     case 'pick_people':
       return 'Picking people'
@@ -605,9 +614,13 @@ export function stepDetail(name: string, input: Record<string, unknown>, data: R
       return a?.fit === 'queued' ? 'Added; Gio Fit is scoring' : 'Added'
     }
     case 'find_people': {
-      const counts = (data.counts ?? {}) as { total?: number; gio?: number }
+      const counts = (data.counts ?? {}) as { total?: number; gio?: number; outside?: number }
       const total = typeof counts.total === 'number' ? counts.total : 0
-      return total ? `${total} people found${typeof counts.gio === 'number' && counts.gio ? `, ${counts.gio} already in Gio` : ''}` : 'Nobody found'
+      if (!total) return 'Nobody found'
+      const bits = [`${total} people found`]
+      if (typeof counts.gio === 'number' && counts.gio) bits.push(`${counts.gio} already in Gio`)
+      if (typeof counts.outside === 'number' && counts.outside) bits.push(`${counts.outside} outside the places`)
+      return bits.join(', ')
     }
     case 'pick_people': {
       const n = typeof data.picked === 'number' ? data.picked : 0
@@ -652,7 +665,21 @@ export function listRowsFrom(rows: unknown): ListRow[] {
     candidate_id: cleanStr(r.candidate_id, 80),
     linkedin_url: cleanStr(r.linkedin_url, 300),
     match_score: typeof r.match_score === 'number' ? Math.round(r.match_score) : null,
+    country: cleanStr(r.country, 80),
+    in_place: typeof r.in_place === 'boolean' ? r.in_place : null,
   }))
+}
+
+/** The job a search is for, as find_create answers it. */
+export function listJobFrom(v: unknown): ListData['job'] {
+  if (!v || typeof v !== 'object') return null
+  const j = v as Record<string, unknown>
+  if (typeof j.id !== 'string' || typeof j.title !== 'string') return null
+  return { id: j.id, title: j.title, job_code: typeof j.job_code === 'string' ? j.job_code : null }
+}
+
+export function placesFrom(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string' && !!p.trim()).slice(0, 20) : []
 }
 
 /** The model's picks against the list's rows: unknown keys dropped, at most PICKS_MAX. */

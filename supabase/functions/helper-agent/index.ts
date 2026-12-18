@@ -37,7 +37,7 @@ import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
-  addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, listRowsFrom, lookupErrorWords, overCap, picksFrom, repliedResult, reportFrom, runView, shouldContinue,
+  addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, listJobFrom, listRowsFrom, lookupErrorWords, overCap, picksFrom, placesFrom, repliedResult, reportFrom, runView, shouldContinue,
   spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage,
   type AgentContext, type AgentJob, type HeldResult, type ListData, type Names, type PageNow, type Pending, type Permission, type RunRow, type RunStatus, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
@@ -462,15 +462,24 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       return { data: { candidate_action: r.data.candidate_action, association: r.data.association ?? null, candidate: c }, error: false };
     }
     case 'find_people': {
-      const body: Json = input.mode === 'prompt'
-        ? { mode: 'prompt', prompt: input.prompt }
-        : { mode: 'similar', ...(typeof input.candidate_id === 'string' ? { candidate_id: input.candidate_id } : { person: run.context.person ?? undefined }) };
+      let body: Json;
+      if (input.mode === 'job') {
+        if (typeof input.job_id !== 'string') return { data: { error: 'job_id is needed for mode "job".' }, error: true };
+        body = { mode: 'job', job_id: input.job_id };
+      } else if (input.mode === 'prompt') {
+        body = { mode: 'prompt', prompt: input.prompt };
+      } else {
+        body = { mode: 'similar', ...(typeof input.candidate_id === 'string' ? { candidate_id: input.candidate_id } : { person: run.context.person ?? undefined }) };
+      }
       const created = await callApi(ctx, 'find_create', body);
       if (!created.ok) return { data: created.data, error: true };
+      const job = listJobFrom(created.data.job);
+      if (job) names.jobs[job.id] = job.title;
       const ran = await callApi(ctx, 'find_run', { project_id: created.data.project_id }, 145_000);
       if (!ran.ok) return { data: { ...ran.data, url: created.data.url }, error: true };
       const rows = listRowsFrom(ran.data.rows);
-      const counts = (ran.data.counts ?? { gio: 0, pdl: 0, apollo: 0, total: 0 }) as ListData['counts'];
+      const counts = { gio: 0, pdl: 0, apollo: 0, total: 0, outside: 0, ...((ran.data.counts ?? {}) as Partial<ListData['counts']>) };
+      const places = placesFrom(ran.data.places ?? created.data.places);
       const list: ListData = {
         project_id: String(created.data.project_id),
         name: String(created.data.name ?? 'Find search'),
@@ -479,8 +488,10 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
         rows,
         title: null,
         picks: null,
+        job,
+        places,
       };
-      return { data: { project_id: list.project_id, name: list.name, url: list.url, criteria: created.data.criteria, counts, rows }, error: false, list };
+      return { data: { project_id: list.project_id, name: list.name, url: list.url, job, places, criteria: created.data.criteria, counts, rows }, error: false, list };
     }
     case 'pick_people': {
       const projectId = typeof input.project_id === 'string' ? input.project_id : null;

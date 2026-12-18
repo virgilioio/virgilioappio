@@ -46,7 +46,8 @@ export function normKey(s: string | null | undefined): string {
     .trim()
 }
 
-function countryName(part: string): string | null {
+/** A country as Find names it: a code or an alias becomes the display name; anything else passes through. */
+export function countryName(part: string): string | null {
   const p = part.trim()
   if (!p) return null
   if (/^[A-Za-z]{2}$/.test(p)) return COUNTRY_CODE_TO_NAME[p.toUpperCase()] ?? null
