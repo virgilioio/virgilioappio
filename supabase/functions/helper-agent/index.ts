@@ -245,18 +245,29 @@ async function loadRun(ctx: Ctx, runId: string): Promise<RunRecord> {
   return recordFrom(data as Json);
 }
 
-/** Takes the lease on a run so one server call at a time drives it. */
+/**
+ * Takes the lease on a run so one server call at a time drives it: a free lease (null),
+ * else one that ran out. Two plain conditional updates, each atomic, so two callers can't
+ * both win. Never one `.or('working_until.is.null,working_until.lt.<time>')`: through
+ * PostgREST that matched no row at all (406 on every claim, 2026-12-18), so no message,
+ * answer, second stretch or browser step could ever continue a conversation.
+ */
 async function claimRun(ctx: Ctx, runId: string, statuses: string[]): Promise<RunRecord | null> {
-  const { data } = await admin
-    .from('helper_runs')
-    .update({ working_until: new Date(Date.now() + LEASE_MS).toISOString() })
-    .eq('id', runId)
-    .eq('user_id', ctx.caller.userId)
-    .in('status', statuses)
-    .or(`working_until.is.null,working_until.lt.${nowIso()}`)
-    .select(RUN_COLUMNS)
-    .maybeSingle();
-  return data ? recordFrom(data as Json) : null;
+  const until = new Date(Date.now() + LEASE_MS).toISOString();
+  const attempt = async (lease: 'free' | 'expired') => {
+    let q = admin
+      .from('helper_runs')
+      .update({ working_until: until })
+      .eq('id', runId)
+      .eq('user_id', ctx.caller.userId)
+      .in('status', statuses);
+    q = lease === 'free' ? q.is('working_until', null) : q.lt('working_until', nowIso());
+    const { data, error } = await q.select(RUN_COLUMNS);
+    if (error) console.error('[helper-agent] claim failed:', error.message);
+    const rows = (data ?? []) as Json[];
+    return rows.length ? recordFrom(rows[0]) : null;
+  };
+  return (await attempt('free')) ?? (await attempt('expired'));
 }
 
 function markStopped(run: RunRecord) {
