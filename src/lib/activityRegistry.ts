@@ -95,6 +95,8 @@ export const ACTIVITY_TYPES: Record<string, ActivityMeta> = {
   candidate_email_received: { category: 'emails', icon: Inbox, tone: 'blue' },
   // A scheduled email (2026-11-08): one line that follows it, see activityMetaFor.
   candidate_email_scheduled: { category: 'emails', icon: Clock, tone: 'blue' },
+  // Gio Helper (2026-12-18): a LinkedIn connection request or message Gio sent for a recruiter, with their word.
+  linkedin_outreach: { category: 'emails', icon: Send, tone: 'blue' },
 
   // Automations — including automated emails
   candidate_email_automated: { category: 'automations', icon: Zap, tone: 'yellow' },
