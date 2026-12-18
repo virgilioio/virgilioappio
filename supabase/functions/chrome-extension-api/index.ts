@@ -8,6 +8,9 @@
 //   add              put the person in the talent pool or a job (and queue Gio Fit)
 //   resume           save a PDF as the candidate's resume; Gio re-reads and re-scores
 //   contact_details  find their email, title, history or phone for credits
+//   ask              Gio answers about the person on screen (phase 2, 2026-12-18)
+//   find_create      a Find search from the profile (people like this one) or a prompt
+//   find_run         run it and hand the panel the first rows and the Find page link
 //
 // Who: the signed-in person (their own token, callerFromRequest), with the talent
 // pool rule (talentPoolFor). Reads that should follow what they can see in Gio
@@ -29,6 +32,10 @@ import {
   PERSON_SYSTEM_PROMPT, PERSON_TOOL, candidateFieldsFrom, normalizeLinkedinUrl,
   shapePerson, trimPageText, workRowsFrom, type LinkedinPerson,
 } from "../_shared/linkedinProfile.ts";
+import {
+  ASK_HISTORY_TURNS, askContext, askSystemPrompt, criteriaFromSpec, similarSeed, summarizeFind,
+  type AskDossier, type AskJob,
+} from "../_shared/helperGio.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -533,6 +540,213 @@ async function handleContactDetails(ctx: Ctx, body: Json) {
   return { status: res.status, result: payload, candidate };
 }
 
+// ---------- ask ----------
+
+/** Forwards a call to another Edge Function in the caller's own name. */
+async function callAsCaller(ctx: Ctx, fn: string, body: Json, timeoutMs = 120_000): Promise<{ status: number; data: Json }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: ANON_KEY, Authorization: ctx.authHeader },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data: Json = {};
+    try {
+      data = text ? (JSON.parse(text) as Json) : {};
+    } catch {
+      data = {};
+    }
+    return { status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The open jobs the caller can see, as Ask Gio reads them. */
+async function openJobsForAsk(ctx: Ctx): Promise<AskJob[]> {
+  const { data } = await ctx.user
+    .from('jobs')
+    .select('id, title, job_code, skills, skill_priorities, location, additional_locations, work_mode, min_years_experience, max_years_experience, salary_min, salary_max, currency, salary_period, updated_at, organizations ( name )')
+    .eq('status', 'open')
+    .is('deleted_at', null)
+    .order('updated_at', { ascending: false })
+    .limit(25);
+  // deno-lint-ignore no-explicit-any
+  return ((data ?? []) as any[]).map((j) => ({
+    title: j.title ?? 'Untitled job',
+    job_code: j.job_code ?? null,
+    client: j.organizations?.name ?? null,
+    skills: Array.isArray(j.skills) ? j.skills.filter((s: unknown) => typeof s === 'string') : [],
+    skill_priorities: j.skill_priorities && typeof j.skill_priorities === 'object' ? j.skill_priorities : null,
+    location: j.location ?? null,
+    additional_locations: Array.isArray(j.additional_locations) ? j.additional_locations : null,
+    work_mode: j.work_mode ?? null,
+    min_years: j.min_years_experience ?? null,
+    max_years: j.max_years_experience ?? null,
+    salary_min: j.salary_min ?? null,
+    salary_max: j.salary_max ?? null,
+    currency: j.currency ?? null,
+    salary_period: j.salary_period ?? null,
+  }));
+}
+
+/** The Gio Fit dossiers the caller can see for this candidate (RLS does the hiding). */
+async function dossiersForAsk(ctx: Ctx, candidateId: string): Promise<AskDossier[]> {
+  const { data } = await ctx.user
+    .from('job_candidate_associations')
+    .select('status, ai_fit_score, ai_fit_generated_at, ai_fit_analysis, jobs!inner ( title, job_code, status ), job_hiring_stages ( custom_stage_name, job_stages ( stage_name ) )')
+    .eq('candidate_id', candidateId)
+    .order('ai_fit_generated_at', { ascending: false, nullsFirst: false })
+    .limit(6);
+  // deno-lint-ignore no-explicit-any
+  return ((data ?? []) as any[]).map((a) => ({
+    job_title: a.jobs?.title ?? 'Untitled job',
+    job_code: a.jobs?.job_code ?? null,
+    job_status: a.jobs?.status ?? null,
+    stage_name: a.job_hiring_stages?.custom_stage_name || a.job_hiring_stages?.job_stages?.stage_name || null,
+    status: a.status ?? null,
+    score: typeof a.ai_fit_score === 'number' ? a.ai_fit_score : null,
+    generated_at: a.ai_fit_generated_at ?? null,
+    analysis: a.ai_fit_analysis && typeof a.ai_fit_analysis === 'object' ? a.ai_fit_analysis : null,
+  }));
+}
+
+async function handleAsk(ctx: Ctx, body: Json) {
+  const question = typeof body.question === 'string' ? body.question.trim().slice(0, 2000) : '';
+  if (!question) throw new Refusal('Ask something first.', 400, 'BAD_REQUEST');
+  if (!OPENAI_API_KEY) throw new Refusal('Ask Gio is not set up.', 500, 'NOT_CONFIGURED');
+  const person = body.person ? shapePerson(body.person, (body.person as Json).linkedin_url as string | undefined) : null;
+  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+
+  const [candidate, dossiers, jobs] = await Promise.all([
+    candidateId ? candidateView(ctx, candidateId) : Promise.resolve(null),
+    candidateId ? dossiersForAsk(ctx, candidateId) : Promise.resolve([] as AskDossier[]),
+    openJobsForAsk(ctx),
+  ]);
+  const context = askContext({
+    person,
+    inGio: candidate ? { name: candidate.name, email: candidate.email, url: candidate.url } : null,
+    dossiers,
+    jobs,
+  });
+  const historyRaw = Array.isArray(body.history) ? (body.history as Array<{ role?: unknown; content?: unknown }>) : [];
+  const history = historyRaw
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-ASK_HISTORY_TURNS)
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: (m.content as string).slice(0, 4000) }));
+
+  const resp = await openaiFetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: AI_MODELS.reasoning,
+      messages: [{ role: 'system', content: askSystemPrompt(context) }, ...history, { role: 'user', content: question }],
+      reasoning_effort: 'low',
+      max_completion_tokens: 2500,
+    }),
+  }, 'chrome-extension-api/ask', { timeoutMs: 90_000 });
+  if (!resp.ok) {
+    console.error('[chrome-extension-api] ask model error:', resp.status, (await resp.text()).slice(0, 300));
+    throw new Refusal('Gio could not answer. Try again.', 502, 'ASK_FAILED');
+  }
+  const data = await resp.json();
+  const answer = String(data?.choices?.[0]?.message?.content ?? '').trim();
+  if (!answer) throw new Refusal('Gio could not answer. Try again.', 502, 'ASK_FAILED');
+  return {
+    answer,
+    read: { profile: !!person, in_gio: !!candidate, dossiers: dossiers.filter((d) => d.score != null).length, open_jobs: jobs.length },
+  };
+}
+
+// ---------- find ----------
+
+async function handleFindCreate(ctx: Ctx, body: Json) {
+  let name: string;
+  let description: string;
+  let criteria: Record<string, unknown>;
+  let specData: Json | undefined;
+  const mode = body.mode === 'prompt' ? 'prompt' : 'similar';
+
+  if (mode === 'prompt') {
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1500) : '';
+    if (prompt.length < 4) throw new Refusal('Describe who you are looking for.', 400, 'BAD_REQUEST');
+    // The Find page's own writer: the prompt -> a job spec (titles, skills, place, level, pay).
+    const spec = await callAsCaller(ctx, 'generate-job-spec', { prompt });
+    const jobSpec = (spec.data as { jobSpec?: Json }).jobSpec;
+    if (spec.status >= 400 || !jobSpec) {
+      console.error('[chrome-extension-api] generate-job-spec:', spec.status, JSON.stringify(spec.data).slice(0, 300));
+      throw new Refusal('Gio could not write this search. Try other words.', 502, 'FIND_FAILED');
+    }
+    const built = criteriaFromSpec(jobSpec as Parameters<typeof criteriaFromSpec>[0], prompt);
+    if (!built) throw new Refusal('Gio could not tell what role you mean. Name the role.', 422, 'FIND_FAILED');
+    name = built.name;
+    description = prompt;
+    criteria = built.criteria;
+    specData = {
+      job_title: jobSpec.job_title, alt_titles: jobSpec.alt_titles, job_description: jobSpec.job_description, level: jobSpec.level,
+      department: jobSpec.department, location: jobSpec.location, location_details: jobSpec.location_details,
+      salary_range: jobSpec.salary_range, skills: jobSpec.skills, recommendations: jobSpec.recommendations, research_metadata: jobSpec.research_metadata,
+    };
+  } else {
+    const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+    let seed: ReturnType<typeof similarSeed> = null;
+    if (candidateId) {
+      const { data: c } = await ctx.user
+        .from('candidates')
+        .select('candidate_name, role_current, current_job_title, location_country, seniority_level, skills')
+        .eq('id', candidateId)
+        .is('deleted_at', null)
+        .maybeSingle();
+      if (!c) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
+      // deno-lint-ignore no-explicit-any
+      const row = c as any;
+      seed = similarSeed({
+        name: row.candidate_name ?? null,
+        title: row.role_current || row.current_job_title || null,
+        country: row.location_country ?? null,
+        seniority_level: row.seniority_level ?? null,
+        skills: Array.isArray(row.skills) ? row.skills : [],
+      });
+    } else if (body.person) {
+      const p = shapePerson(body.person, (body.person as Json).linkedin_url as string | undefined);
+      seed = similarSeed({ name: p.name, title: p.current_title ?? p.headline, country: p.location_country, skills: p.skills });
+    }
+    if (!seed) throw new Refusal('This person has no current title to search by.', 422, 'NO_TITLE');
+    name = seed.name;
+    description = seed.description;
+    criteria = seed.criteria;
+  }
+
+  // The Find page's own path makes the project (talent pool rule, organization, name).
+  const created = await callAsCaller(ctx, 'create-sourcing-project', {
+    name, description, job_id: null, organization_id: ctx.organizationId, search_criteria: criteria, ...(specData ? { job_spec_data: specData } : {}),
+  });
+  const id = (created.data as { id?: string }).id;
+  if (created.status >= 400 || !id) {
+    console.error('[chrome-extension-api] create-sourcing-project:', created.status, JSON.stringify(created.data).slice(0, 300));
+    if (created.status === 403) throw new Refusal(TALENT_POOL_REFUSED, 403, 'TALENT_POOL');
+    throw new Refusal('Gio could not start the search. Try again.', 502, 'FIND_FAILED');
+  }
+  return { project_id: id, name, criteria, url: `/find/${id}` };
+}
+
+async function handleFindRun(ctx: Ctx, body: Json) {
+  const projectId = typeof body.project_id === 'string' ? body.project_id : null;
+  if (!projectId) throw new Refusal('project_id is needed.', 400, 'BAD_REQUEST');
+  // The same call the Find page makes, so the page shows the same results.
+  const ran = await callAsCaller(ctx, 'sourcing-search', { sourcing_project_id: projectId, limit: 2000, pdl_limit: 5 }, 140_000);
+  if (ran.status >= 400) {
+    console.error('[chrome-extension-api] sourcing-search:', ran.status, JSON.stringify(ran.data).slice(0, 300));
+    throw new Refusal('The search did not finish. Open it in Gio to see what came in.', 502, 'FIND_FAILED');
+  }
+  const summary = summarizeFind(ran.data.candidates, 10);
+  return { project_id: projectId, url: `/find/${projectId}`, ...summary };
+}
+
 // ---------- router ----------
 
 serve(async (req) => {
@@ -577,6 +791,9 @@ serve(async (req) => {
       case 'add': return json(await handleAdd(ctx, body));
       case 'resume': return json(await handleResume(ctx, body));
       case 'contact_details': return json(await handleContactDetails(ctx, body));
+      case 'ask': return json(await handleAsk(ctx, body));
+      case 'find_create': return json(await handleFindCreate(ctx, body));
+      case 'find_run': return json(await handleFindRun(ctx, body));
       default:
         return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
     }
