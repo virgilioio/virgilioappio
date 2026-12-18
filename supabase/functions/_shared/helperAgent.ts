@@ -450,13 +450,37 @@ const S = { type: 'string' } as const
  */
 const SN = { type: 'string' } as const
 
-function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]) {
+/**
+ * Strict tools are checked against their schema by the API, which allows at most 24 optional
+ * parameters across all of them (counting nested ones) and refuses the whole request past that
+ * (2026-12-18: 29 after list_people and the choice options). Read-only or display tools whose
+ * every field the server checks itself pass strict=false.
+ */
+export const STRICT_OPTIONAL_MAX = 24
+
+function tool(name: string, description: string, properties: Record<string, unknown>, required: string[], strict = true) {
   return {
     name,
     description,
-    strict: true,
+    strict,
     input_schema: { type: 'object', properties, required, additionalProperties: false },
   }
+}
+
+/** Optional parameters in a schema, nested ones included: what the strict limit counts. */
+export function optionalParams(schema: unknown): number {
+  if (!schema || typeof schema !== 'object') return 0
+  const s = schema as { type?: unknown; properties?: Record<string, unknown>; required?: string[]; items?: unknown }
+  let n = 0
+  if (s.properties) {
+    const req = new Set(s.required ?? [])
+    for (const [k, v] of Object.entries(s.properties)) {
+      if (!req.has(k)) n++
+      n += optionalParams(v)
+    }
+  }
+  if (s.items) n += optionalParams(s.items)
+  return n
 }
 
 /** The tools the model sees, in a fixed order (prompt caching keys on it). */
@@ -466,6 +490,7 @@ export const AGENT_TOOLS = [
     'Is this person already in Gio? Answers with their candidate record (id, contact details on file, the jobs they are in with stage and Gio Fit score) or exists=false. Look up by LinkedIn address or email; by candidate_id for someone already found.',
     { linkedin_url: SN, email: SN, name: SN, company: SN, candidate_id: SN },
     [],
+    false,
   ),
   tool(
     'list_open_jobs',
@@ -564,6 +589,7 @@ export const AGENT_TOOLS = [
       },
     },
     ['title', 'people'],
+    false,
   ),
   tool(
     'link_search',

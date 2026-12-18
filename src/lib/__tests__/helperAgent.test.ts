@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   AGENT_TOOLS,
+  STRICT_OPTIONAL_MAX,
+  optionalParams,
   EMPTY_USAGE,
   FREE_ADDS,
   RUN_TOKEN_CAP,
@@ -65,13 +67,17 @@ const job: AgentJob = {
 const names: Names = { person: 'Priya Raman', jobs: { 'job-1': 'Head of Design' } }
 
 describe('tools', () => {
-  it('are strict, with closed schemas, required names that exist, and no union types (the API allows 16 in all)', () => {
+  it('have closed schemas, required names that exist, no union types (the API allows 16) and strict optionals within the limit', () => {
     for (const t of AGENT_TOOLS) {
-      expect(t.strict).toBe(true)
       const schema = t.input_schema as { additionalProperties: boolean; properties: Record<string, unknown>; required: string[] }
       expect(schema.additionalProperties).toBe(false)
       for (const r of schema.required) expect(Object.keys(schema.properties)).toContain(r)
     }
+    // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
+    const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
+    expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people'])
+    expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
