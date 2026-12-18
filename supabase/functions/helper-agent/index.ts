@@ -41,8 +41,8 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  cutText, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
-  type AgentContext, type AgentJob, type BrowserCall, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
+  cutText, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -458,6 +458,31 @@ function candidatePerson(c: CandidateLite | null): Json | null {
   return { name: c.name, email: c.email, phone: c.phone, linkedin_url: c.linkedin_url, current_title: c.title, current_company: c.company };
 }
 
+/** LinkedIn's numbers the workspace already learned, for a search's names; none when the table isn't there yet. */
+async function knownLinkedinIds(tenantId: string, lookups: Array<{ kind: LinkedinIdKind; key: string }>): Promise<KnownLinkedinIds> {
+  const known: KnownLinkedinIds = {};
+  if (!lookups.length) return known;
+  const { data, error } = await admin
+    .from('helper_linkedin_ids')
+    .select('kind, name_key, linkedin_id')
+    .eq('tenant_id', tenantId)
+    .in('name_key', [...new Set(lookups.map((l) => l.key))]);
+  if (error) {
+    console.error('[helper-agent] linkedin ids read failed:', error.message);
+    return known;
+  }
+  for (const r of (data ?? []) as Array<{ kind: LinkedinIdKind; name_key: string; linkedin_id: string }>) {
+    (known[r.kind] ??= {})[r.name_key] = r.linkedin_id;
+  }
+  return known;
+}
+
+async function touchLinkedinIds(tenantId: string, used: Array<{ kind: LinkedinIdKind; key: string }>) {
+  const keys = [...new Set(used.map((u) => u.key))];
+  const { error } = await admin.from('helper_linkedin_ids').update({ last_used_at: nowIso() }).eq('tenant_id', tenantId).in('name_key', keys);
+  if (error) console.error('[helper-agent] linkedin ids touch failed:', error.message);
+}
+
 async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, names: Names): Promise<ToolOutcome> {
   const gate = gateFor(name, input, { usage: run.usage, permissions: run.permissions });
   if (gate.ok === false) {
@@ -580,6 +605,32 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       const list = pageListFrom(input, `page_${newId().slice(0, 8)}`, pageUrl, job);
       if (!list.rows.length) return { data: { error: 'No one with a LinkedIn profile address to list. Read the search page first and pass each person\'s profile address.' }, error: true };
       return { data: { listed: list.rows.length, project_id: list.project_id }, error: false, list };
+    }
+    case 'linkedin_search': {
+      const known = await knownLinkedinIds(run.tenant_id, linkedinLookups(input));
+      const search = linkedinSearchUrl(input, known);
+      if (search.used.length) await touchLinkedinIds(run.tenant_id, search.used);
+      return { data: linkedinSearchResult(search) as Json, error: false };
+    }
+    case 'remember_linkedin_id': {
+      const kind = typeof input.kind === 'string' && ['geo', 'company', 'industry', 'school'].includes(input.kind) ? (input.kind as LinkedinIdKind) : null;
+      const id = typeof input.linkedin_id === 'string' ? input.linkedin_id.trim() : '';
+      const nameIn = typeof input.name === 'string' ? cutText(input.name.replace(/\s+/g, ' ').trim(), 160) : '';
+      if (!kind || !nameIn || !/^\d{1,20}$/.test(id)) return { data: { error: 'Give the kind, the name and LinkedIn\'s number (digits only).' }, error: true };
+      const seenUrls = [browserState(run)?.url ?? null, ...((Array.isArray(run.context.li_urls) ? run.context.li_urls : []) as string[])];
+      if (!seenUrls.some((u) => linkedinIdsInUrl(u, kind).includes(id))) {
+        return { data: { error: 'That number is not in the address of a search page you read. Set the filter, Show results, read the page, then take the number from its address.' }, error: true };
+      }
+      const label = typeof input.label === 'string' ? cutText(input.label.replace(/\s+/g, ' ').trim(), 160) : '';
+      const rows = [nameIn, label]
+        .filter((n, i, all) => n && linkedinNameKey(n) && all.findIndex((m) => linkedinNameKey(m) === linkedinNameKey(n)) === i)
+        .map((n) => ({ tenant_id: run.tenant_id, kind, name: n, name_key: linkedinNameKey(n), linkedin_id: id, learned_by: run.user_id, learned_at: nowIso() }));
+      const { error } = await admin.from('helper_linkedin_ids').upsert(rows, { onConflict: 'tenant_id,kind,name_key' });
+      if (error) {
+        console.error('[helper-agent] linkedin id save failed:', error.message);
+        return { data: { remembered: false, note: 'Could not keep it for the workspace this time; the search on the page is set anyway.' }, error: false };
+      }
+      return { data: { remembered: true }, error: false };
     }
     case 'link_search': {
       const projectId = typeof input.project_id === 'string' ? input.project_id : null;
@@ -856,6 +907,10 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
         elements,
       };
       run.context = { ...run.context, browser: state as unknown as Json };
+      if (page.kind === 'search') {
+        const kept = (Array.isArray(run.context.li_urls) ? run.context.li_urls : []).filter((u): u is string => typeof u === 'string' && u !== page.url);
+        run.context = { ...run.context, li_urls: [page.url, ...kept].slice(0, 10) };
+      }
     }
     setStep(run, call.id, { state: result.ok && !result.page?.checkpoint ? 'done' : 'failed', detail: browserStepDetail(result) });
     const content = pageResultText(result, inGio ? { id: inGio.id, name: inGio.name, jobs: inGio.jobs } : null);

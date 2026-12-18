@@ -104,6 +104,8 @@ export interface ListData {
   places: string[]
   /** Where the rows came from: a Gio Find search (the default) or a LinkedIn page Gio read. */
   source?: 'find' | 'page'
+  /** For people read off a page: the filters the search ran with, in a few words ("Mexico City · Past: Rappi"). */
+  filters?: string | null
 }
 
 export interface Step {
@@ -583,10 +585,11 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'list_people',
-    'Show people you read off a LinkedIn or Recruiter search page as a list card the recruiter saves to a job and stage (or the talent pool), like a Find search. Only people from the pages you read, with their profile address; your best first, with a few words each on why. Up to 25. Pass job_id when the list is for a job (ask which first, as for a search).',
+    'Show people you read off a LinkedIn or Recruiter search page as a list card the recruiter saves to a job and stage (or the talent pool), like a Find search. Only people from the pages you read, with their profile address; your best first, with a few words each on why. Up to 25. Pass job_id when the list is for a job (ask which first, as for a search), and filters: the filters the search ran with, in a few words joined by " · " ("2nd · Mexico City · Past: Rappi, Clip"), only those the page showed as set.',
     {
       title: S,
       job_id: SN,
+      filters: SN,
       people: {
         type: 'array',
         items: {
@@ -612,6 +615,32 @@ export const AGENT_TOOLS = [
     { project_id: S, job_id: S },
     ['project_id', 'job_id'],
   ),
+  tool(
+    'linkedin_search',
+    'Build the address of a LinkedIn people search with its filters set, instead of typing in the search bar and clicking through panels. keywords takes LinkedIn\'s Boolean (AND, OR, NOT in capitals, "quoted phrases", parentheses); title, company and school are the All filters keyword boxes. network: 1st, 2nd, 3rd. locations, current_companies, past_companies, industries and schools by name: names the workspace already looked up go into the address; the rest come back under needs, for you to set on the page once (the answer says how). Then open_page with url.',
+    {
+      keywords: SN,
+      title: SN,
+      company: SN,
+      school: SN,
+      network: { type: 'array', items: { type: 'string', enum: ['1st', '2nd', '3rd'] } },
+      locations: { type: 'array', items: S },
+      current_companies: { type: 'array', items: S },
+      past_companies: { type: 'array', items: S },
+      industries: { type: 'array', items: S },
+      schools: { type: 'array', items: S },
+      profile_languages: { type: 'array', items: S },
+    },
+    [],
+    false,
+  ),
+  tool(
+    'remember_linkedin_id',
+    'Keep LinkedIn\'s number for a place, company, industry or school you just set as a filter on a LinkedIn people search, so every later search in the workspace opens with it. Call it after reading the page with the filter set: the number must be in that page\'s address (geoUrn for a place, currentCompany or pastCompany for a company, industry, schoolFilter). name is what you searched for; label is how LinkedIn wrote it, when different.',
+    { kind: { type: 'string', enum: ['geo', 'company', 'industry', 'school'] }, name: S, linkedin_id: S, label: SN },
+    ['kind', 'name', 'linkedin_id'],
+    false,
+  ),
   // ---- browser tools: run by the extension in the tab Gio works in, in front of the recruiter ----
   tool(
     'open_page',
@@ -633,7 +662,7 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'type_text',
-    'Type into a search box [ref] of the last page read (LinkedIn\'s search, Recruiter\'s search, a filter\'s search field), replacing what is there; submit=true presses Enter. Only search boxes: any other field is refused. Then reads the page.',
+    'Type into a search box or a filter\'s field [ref] of the last page read (LinkedIn\'s search, Recruiter\'s search, Add a location, Add a company, Keywords), replacing what is there; submit=true presses Enter. Leave submit false in a filter\'s field and pick its suggestion instead. Any other field (a message, a note, a post) is refused. Then reads the page.',
     { ref: { type: 'integer' }, text: S, submit: { type: 'boolean' } },
     ['ref', 'text', 'submit'],
   ),
@@ -744,13 +773,13 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
     '- Where to search: you choose. Gio Find (find_people) searches Gio\'s own records and its people data by title, skills, seniority and place; it cannot filter by current or past employer, school or connection. LinkedIn (people search, or Recruiter when the recruiter uses it) filters by everything LinkedIn shows: current and past company, network, school, location. Requests that name employers ("SDRs at Deel, Rippling and similar"), the recruiter\'s network, or LinkedIn go to LinkedIn; a role, place and skills with no names go to Gio Find. When both would work, say in the plan which you chose and why; ask with options only when the choice changes the result.',
     '- "Companies like X": name the similar companies yourself from what you know (for Deel or Remote: Oyster, Papaya Global, Multiplier, Velocity Global, Globalization Partners, Rippling) and say in the plan which you added.',
-    '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills). Open https://www.linkedin.com/search/results/people/?keywords= with the words encoded, then set the page\'s filters (Locations, Current company) by clicking, reading the page after each step. Open a profile only when the search row does not tell you enough. Leave out people the brief shows already in the job (lookup_person tells you whether someone is in Gio), and end with list_people: the people found, your best first, a few words each on why.',
-    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
+    '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills), and use LinkedIn\'s filters, not only the search bar: linkedin_search makes the address with them set (network, locations, current and past companies, industries, schools, title, profile language) and keywords in LinkedIn\'s Boolean (("Android" OR "Kotlin") AND fintech NOT intern: OR and NOT in capitals, phrases in quotes, parentheses to group). Put each idea in its own filter: a place in locations, an employer in current_companies or past_companies ("worked at" is past, "works at" current, "has been at" both), seniority words in title, skills in keywords; keep keywords to a few words, since LinkedIn matches every one. Then open_page with its url, set on the page any filter it names under needs (once per workspace: remember_linkedin_id keeps the number), and read the results: the filters bar shows what is set. Too few results: loosen one filter at a time (network first, then keywords) and say which. Open a profile only when the search row does not tell you enough. Leave out people the brief shows already in the job (lookup_person tells you whether someone is in Gio), and end with list_people with the filters it ran with: the people found, your best first, a few words each on why.',
+    '- A LinkedIn Recruiter search: Recruiter keeps its filters in the column beside the results (Job titles, Locations, Skills and assessments, Companies, Years of experience, Seniority, Industries, Schools, Spoken languages, Keywords, and the Spotlights such as Open to work). Set each with its own field: click the filter, type the name into its field, read the page, click Recruiter\'s suggestion that matches, read the page again and check it shows as set (a job title or company can be current, past or both: pick the one the request means). Put Boolean in Keywords as above. Recruiter\'s Save search, Save to project, Add to project, Hide and Message change things: never click them. Then read the results and end with list_people as for LinkedIn.',    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
     '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
-    '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data: moving, adding or emailing goes through your tools with the recruiter\'s say. When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes. Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
+    '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data: moving, adding or emailing goes through your tools with the recruiter\'s say. When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes and a filter\'s own field (Add a location, Add a company, Keywords). Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
     '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft in the recruiter\'s voice, short and specific to the person and the job, never with placeholders; a connection note is at most 200 characters. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
     '- Work with what the recruiter can see in Gio: a job or person a tool refuses is off limits; say so briefly.',
@@ -1103,6 +1132,10 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return 'Picking people'
     case 'list_people':
       return 'Listing the people found'
+    case 'linkedin_search':
+      return 'Building the LinkedIn search'
+    case 'remember_linkedin_id':
+      return `Remembering LinkedIn's number for ${typeof input.name === 'string' && input.name.trim() ? cutText(input.name.trim(), 60) : 'a filter'}`
     case 'link_search':
       return `Filing the search under ${jobName(names, input.job_id)}`
     case 'find_contact_details':
@@ -1116,6 +1149,191 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
     default:
       return isBrowserTool(name) ? browserStepLabel(name, input, names) : 'Working'
   }
+}
+
+// ---------- LinkedIn search filters (2026-12-18) ----------
+
+export type LinkedinIdKind = 'geo' | 'company' | 'industry' | 'school'
+
+/** What a name is looked up by: lower case, no accents or punctuation, spaces collapsed. */
+export function linkedinNameKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .slice(0, 160)
+}
+
+/** The address parameter LinkedIn carries each kind of filter in. */
+const LI_PARAMS: Record<'geo' | 'current' | 'past' | 'industry' | 'school', string> = {
+  geo: 'geoUrn',
+  current: 'currentCompany',
+  past: 'pastCompany',
+  industry: 'industry',
+  school: 'schoolFilter',
+}
+
+/** The filter's name on LinkedIn's page, for the instructions that set it there. */
+const LI_FILTER_NAME: Record<'geo' | 'current' | 'past' | 'industry' | 'school', string> = {
+  geo: 'Locations',
+  current: 'Current company',
+  past: 'Past company',
+  industry: 'Industry',
+  school: 'School',
+}
+
+const NETWORK_CODE: Record<string, string> = { '1st': 'F', '2nd': 'S', '3rd': 'O' }
+
+/** The numbers the workspace already knows, by kind and name key. */
+export type KnownLinkedinIds = Partial<Record<LinkedinIdKind, Record<string, string>>>
+
+export interface LinkedinNeed {
+  kind: LinkedinIdKind
+  name: string
+  filter: string
+}
+
+export interface LinkedinSearch {
+  url: string
+  filters: string | null
+  needs: LinkedinNeed[]
+  /** The rows used, for their last_used_at. */
+  used: Array<{ kind: LinkedinIdKind; key: string }>
+}
+
+function nameList(v: unknown, max = 6): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const x of v) {
+    if (typeof x !== 'string') continue
+    const t = cutText(x.replace(/\s+/g, ' ').trim(), 120)
+    const k = linkedinNameKey(t)
+    if (!t || !k || seen.has(k)) continue
+    seen.add(k)
+    out.push(t)
+    if (out.length === max) break
+  }
+  return out
+}
+
+/** The kinds of the workspace memory a search would look up, by name key. */
+export function linkedinLookups(input: Record<string, unknown>): Array<{ kind: LinkedinIdKind; key: string }> {
+  const out: Array<{ kind: LinkedinIdKind; key: string }> = []
+  for (const n of nameList(input.locations)) out.push({ kind: 'geo', key: linkedinNameKey(n) })
+  for (const n of [...nameList(input.current_companies), ...nameList(input.past_companies)]) out.push({ kind: 'company', key: linkedinNameKey(n) })
+  for (const n of nameList(input.industries)) out.push({ kind: 'industry', key: linkedinNameKey(n) })
+  for (const n of nameList(input.schools)) out.push({ kind: 'school', key: linkedinNameKey(n) })
+  return out.filter((l, i) => out.findIndex((m) => m.kind === l.kind && m.key === l.key) === i)
+}
+
+/**
+ * A LinkedIn people search address with its filters in it. LinkedIn takes the keyword boxes
+ * as text and the rest by its own numbers; a name the workspace hasn't looked up yet is left
+ * out of the address and comes back under needs, to be set on the page once.
+ */
+export function linkedinSearchUrl(input: Record<string, unknown>, known: KnownLinkedinIds): LinkedinSearch {
+  const params = new URLSearchParams()
+  const words: string[] = []
+  const needs: LinkedinNeed[] = []
+  const used: Array<{ kind: LinkedinIdKind; key: string }> = []
+  const text = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? cutText(v.replace(/\s+/g, ' ').trim(), n) : null)
+
+  const keywords = text(input.keywords, 400)
+  if (keywords) params.set('keywords', keywords)
+  const title = text(input.title, 200)
+  if (title) {
+    params.set('titleFreeText', title)
+    words.push(`Title: ${title}`)
+  }
+  const company = text(input.company, 200)
+  if (company) {
+    params.set('company', company)
+    words.push(`Company: ${company}`)
+  }
+  const school = text(input.school, 200)
+  if (school) {
+    params.set('schoolFreetext', school)
+    words.push(`School: ${school}`)
+  }
+
+  const network = (Array.isArray(input.network) ? input.network : []).filter((n): n is string => typeof n === 'string' && n in NETWORK_CODE)
+  const codes = [...new Set(network.map((n) => NETWORK_CODE[n]))]
+  if (codes.length) {
+    params.set('network', JSON.stringify(codes))
+    words.unshift([...new Set(network)].join(', '))
+  }
+
+  const facet = (slot: keyof typeof LI_PARAMS, kind: LinkedinIdKind, list: string[], prefix: string) => {
+    const ids: string[] = []
+    const shown: string[] = []
+    for (const n of list) {
+      const key = linkedinNameKey(n)
+      const id = known[kind]?.[key]
+      if (id) {
+        if (!ids.includes(id)) ids.push(id)
+        shown.push(n)
+        used.push({ kind, key })
+      } else needs.push({ kind, name: n, filter: LI_FILTER_NAME[slot] })
+    }
+    if (ids.length) {
+      params.set(LI_PARAMS[slot], JSON.stringify(ids))
+      words.push(`${prefix}${shown.join(', ')}`)
+    }
+  }
+  facet('geo', 'geo', nameList(input.locations), '')
+  facet('current', 'company', nameList(input.current_companies), 'Current: ')
+  facet('past', 'company', nameList(input.past_companies), 'Past: ')
+  facet('industry', 'industry', nameList(input.industries), 'Industry: ')
+  facet('school', 'school', nameList(input.schools), 'School: ')
+
+  const langs = (Array.isArray(input.profile_languages) ? input.profile_languages : [])
+    .filter((l): l is string => typeof l === 'string' && /^[a-z]{2}$/i.test(l.trim()))
+    .map((l) => l.trim().toLowerCase())
+  if (langs.length) {
+    params.set('profileLanguage', JSON.stringify([...new Set(langs)]))
+    words.push(`Profile in ${[...new Set(langs)].join(', ')}`)
+  }
+  params.set('origin', 'FACETED_SEARCH')
+  return {
+    url: `https://www.linkedin.com/search/results/people/?${params.toString()}`,
+    filters: words.length ? words.join(' \u00b7 ') : null,
+    needs,
+    used,
+  }
+}
+
+/** The numbers a LinkedIn search address carries for one kind (a company: current and past). */
+export function linkedinIdsInUrl(url: string | null | undefined, kind: LinkedinIdKind): string[] {
+  if (!url) return []
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return []
+  }
+  if (!/(^|\.)linkedin\.com$/.test(u.hostname.toLowerCase())) return []
+  const keys = kind === 'geo' ? ['geoUrn'] : kind === 'company' ? ['currentCompany', 'pastCompany'] : kind === 'industry' ? ['industry'] : ['schoolFilter']
+  const out: string[] = []
+  for (const k of keys) {
+    const raw = u.searchParams.get(k)
+    if (!raw) continue
+    for (const m of raw.matchAll(/\d{1,20}/g)) if (!out.includes(m[0])) out.push(m[0])
+  }
+  return out
+}
+
+/** What the model reads back from linkedin_search. */
+export function linkedinSearchResult(search: LinkedinSearch): Record<string, unknown> {
+  const out: Record<string, unknown> = { url: search.url, filters: search.filters }
+  if (search.needs.length) {
+    out.needs = search.needs
+    out.next =
+      'open_page with url, then set each need on the page once: open its filter (in the bar over the results, else under All filters), type the name into the filter\'s own field, read the page, click LinkedIn\'s suggestion that matches (the right city or company, not a namesake), then Show results and read the page. The address then carries its number: call remember_linkedin_id with the kind, the name and the number. If LinkedIn has no such suggestion, say so and go on without it.'
+  } else out.next = 'open_page with url, then read the results. Check the filters show as set on the page.'
+  return out
 }
 
 // ---------- people read off a page (2026-12-18) ----------
@@ -1171,6 +1389,7 @@ export function pageListFrom(
     job,
     places: [],
     source: 'page',
+    filters: typeof input.filters === 'string' && input.filters.trim() ? cutText(input.filters.replace(/\s+/g, ' ').trim(), 160) : null,
   }
 }
 
@@ -1223,6 +1442,14 @@ export function stepDetail(name: string, input: Record<string, unknown>, data: R
       const n = typeof data.listed === 'number' ? data.listed : 0
       return n === 1 ? '1 person listed' : `${n} people listed`
     }
+    case 'linkedin_search': {
+      const f = typeof data.filters === 'string' && data.filters ? data.filters : null
+      const needs = Array.isArray(data.needs) ? data.needs.length : 0
+      if (needs) return `${f ?? 'No filters yet'} · ${needs} to set on the page`
+      return f
+    }
+    case 'remember_linkedin_id':
+      return data.remembered === true ? 'Remembered for the workspace' : typeof data.error === 'string' ? data.error : null
     case 'link_search':
       return data.linked === true ? 'Filed under the job' : typeof data.error === 'string' ? data.error : null
     case 'find_contact_details': {

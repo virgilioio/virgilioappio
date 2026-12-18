@@ -13,6 +13,11 @@ import {
   answerLine,
   answerResult,
   pageListFrom,
+  linkedinIdsInUrl,
+  linkedinLookups,
+  linkedinNameKey,
+  linkedinSearchResult,
+  linkedinSearchUrl,
   profileUrlOf,
   askFromInput,
   gateFor,
@@ -77,14 +82,14 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -634,5 +639,78 @@ describe('judgment in the instructions (2026-12-18)', () => {
     expect(p).toContain('Ask when it matters')
     expect(p).toContain('starts with share_plan')
     expect(p).toContain('end with list_people')
+  })
+})
+
+describe('LinkedIn and Recruiter filters (2026-12-18)', () => {
+  it('names match without case, accents or punctuation', () => {
+    expect(linkedinNameKey('Ciudad de México')).toBe('ciudad de mexico')
+    expect(linkedinNameKey('  Mercado   Libre, Inc. ')).toBe('mercado libre inc')
+  })
+
+  it('puts what the workspace knows in the address and the rest under needs', () => {
+    const s = linkedinSearchUrl(
+      {
+        keywords: '("Android" OR "Kotlin") AND fintech',
+        title: 'Senior',
+        network: ['2nd', '3rd', 'bogus'],
+        locations: ['Mexico City', 'Guadalajara'],
+        current_companies: ['Rappi'],
+        past_companies: ['Mercado Libre', 'Rappi'],
+        profile_languages: ['ES', 'english'],
+      },
+      { geo: { 'mexico city': '102361989' }, company: { rappi: '3778150' } },
+    )
+    const u = new URL(s.url)
+    expect(u.origin + u.pathname).toBe('https://www.linkedin.com/search/results/people/')
+    expect(u.searchParams.get('keywords')).toBe('("Android" OR "Kotlin") AND fintech')
+    expect(u.searchParams.get('titleFreeText')).toBe('Senior')
+    expect(JSON.parse(u.searchParams.get('network')!)).toEqual(['S', 'O'])
+    expect(JSON.parse(u.searchParams.get('geoUrn')!)).toEqual(['102361989'])
+    expect(JSON.parse(u.searchParams.get('currentCompany')!)).toEqual(['3778150'])
+    expect(JSON.parse(u.searchParams.get('pastCompany')!)).toEqual(['3778150'])
+    expect(JSON.parse(u.searchParams.get('profileLanguage')!)).toEqual(['es'])
+    expect(s.needs).toEqual([
+      { kind: 'geo', name: 'Guadalajara', filter: 'Locations' },
+      { kind: 'company', name: 'Mercado Libre', filter: 'Past company' },
+    ])
+    expect(s.filters).toBe('2nd, 3rd \u00b7 Title: Senior \u00b7 Mexico City \u00b7 Current: Rappi \u00b7 Past: Rappi \u00b7 Profile in es')
+    expect(s.used).toEqual([{ kind: 'geo', key: 'mexico city' }, { kind: 'company', key: 'rappi' }, { kind: 'company', key: 'rappi' }])
+    const r = linkedinSearchResult(s)
+    expect(r.needs).toHaveLength(2)
+    expect(String(r.next)).toContain('remember_linkedin_id')
+  })
+
+  it('a search with nothing known is a plain keyword search', () => {
+    const s = linkedinSearchUrl({ keywords: 'sdr', locations: ['Bogotá'] }, {})
+    expect(new URL(s.url).searchParams.get('geoUrn')).toBeNull()
+    expect(s.filters).toBeNull()
+    expect(s.needs).toEqual([{ kind: 'geo', name: 'Bogotá', filter: 'Locations' }])
+    expect(linkedinLookups({ locations: ['Bogotá'], current_companies: ['Deel'], past_companies: ['deel'] })).toEqual([
+      { kind: 'geo', key: 'bogota' },
+      { kind: 'company', key: 'deel' },
+    ])
+  })
+
+  it('reads the numbers back from a search address, current and past companies alike', () => {
+    const url = 'https://www.linkedin.com/search/results/people/?geoUrn=%5B%22102361989%22%5D&pastCompany=%5B%2211111%22%2C%2222222%22%5D&currentCompany=%5B%223778150%22%5D'
+    expect(linkedinIdsInUrl(url, 'geo')).toEqual(['102361989'])
+    expect(linkedinIdsInUrl(url, 'company')).toEqual(['3778150', '11111', '22222'])
+    expect(linkedinIdsInUrl(url, 'school')).toEqual([])
+    expect(linkedinIdsInUrl('https://evil.example/?geoUrn=["1"]', 'geo')).toEqual([])
+  })
+
+  it('the list card carries the filters it ran with', () => {
+    const list = pageListFrom({ title: 'SDRs', filters: ' 2nd ·  Mexico City ', people: [{ name: 'Ana', linkedin_url: 'https://www.linkedin.com/in/ana' }] }, 'p', null, null)
+    expect(list.filters).toBe('2nd · Mexico City')
+  })
+
+  it('tells Gio to use the filters, Boolean and Recruiter\'s column, and never Recruiter\'s writes', () => {
+    const p = agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-18', userName: 'Allan' })
+    expect(p).toContain('linkedin_search makes the address')
+    expect(p).toContain('Boolean')
+    expect(p).toContain('A LinkedIn Recruiter search')
+    expect(p).toContain('Save to project')
+    expect(p).toContain('a filter\'s own field')
   })
 })
