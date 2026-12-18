@@ -12,16 +12,23 @@ import {
   gateFor,
   goalMessage,
   jobsBlock,
+  listRowsFrom,
   lookupErrorWords,
   overCap,
+  pageNote,
+  picksFrom,
+  repliedResult,
   reportFrom,
   runView,
   shouldContinue,
   spendPermission,
   stepDetail,
   stepLabel,
+  threadSummary,
+  threadTitle,
   toolResultText,
   toolUses,
+  userMessage,
   type AgentContext,
   type AgentJob,
   type Names,
@@ -57,7 +64,7 @@ describe('tools', () => {
       expect(schema.additionalProperties).toBe(false)
       expect([...schema.required].sort()).toEqual(Object.keys(schema.properties).sort())
     }
-    expect(AGENT_TOOLS.map((t) => t.name)).toEqual(['lookup_person', 'list_open_jobs', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'find_contact_details', 'ask_user'])
+    expect(AGENT_TOOLS.map((t) => t.name)).toEqual(['lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user'])
   })
   it('never name the provider', () => {
     const text = JSON.stringify(AGENT_TOOLS).toLowerCase()
@@ -191,6 +198,8 @@ describe('prompt', () => {
     expect(p).toContain('send messages, connection requests or InMails')
     expect(p).toContain('before spending credits')
     expect(p).toContain('sixth person')
+    expect(p).toContain('PAGE NOW')
+    expect(p).toContain('pick_people')
     expect(p).toContain('Never invent')
     expect(p).toContain('IN GIO: yes, candidate id c1')
     expect(p).toContain('Gio Fit 78')
@@ -205,6 +214,60 @@ describe('prompt', () => {
   })
   it('opens with the goal', () => {
     expect(goalMessage('  Find designers ')).toBe('GOAL: Find designers\n\nWork on it now with the tools, then report.')
+  })
+})
+
+describe('messages in a thread', () => {
+  it('starts every message with what is in front of the recruiter', () => {
+    expect(pageNote({ kind: 'profile', title: null, person_name: 'Priya Raman', person_line: 'Head of Design at Clera', in_gio_name: 'Priya Raman' })).toBe('PAGE NOW: LinkedIn profile of Priya Raman (Head of Design at Clera); in Gio as Priya Raman.')
+    expect(pageNote({ kind: 'profile', title: null, person_name: null, person_line: null, in_gio_name: null })).toBe('PAGE NOW: LinkedIn profile of a person Gio has not read yet; not found in Gio yet.')
+    expect(pageNote({ kind: 'search', title: 'designer mexico', person_name: null, person_line: null, in_gio_name: null })).toBe('PAGE NOW: a LinkedIn search: designer mexico.')
+    expect(pageNote({ kind: 'gio', title: null, person_name: null, person_line: null, in_gio_name: null })).toBe('PAGE NOW: Gio ATS itself.')
+    expect(pageNote(null)).toContain('nothing open')
+  })
+  it('puts the tagged briefs between the page and the words', () => {
+    const m = userMessage('  Who fits @Head of Design? ', { kind: 'none', title: null, person_name: null, person_line: null, in_gio_name: null }, ['JOB: Head of Design | id job-1'])
+    expect(m.split('\n')[0]).toContain('PAGE NOW')
+    expect(m).toContain('TAGGED JOB BRIEF\nJOB: Head of Design | id job-1')
+    expect(m.endsWith('MESSAGE: Who fits @Head of Design?')).toBe(true)
+  })
+  it('a typed reply closes a question without a permission', () => {
+    const r = JSON.parse(repliedResult('  Only the ones in Mexico  '))
+    expect(r).toMatchObject({ answer: 'replied', note: 'Only the ones in Mexico' })
+    expect(r.rule).toContain('No permission was granted')
+  })
+  it('titles a thread with its first words', () => {
+    expect(threadTitle('Add Priya to the right job')).toBe('Add Priya to the right job')
+    expect(threadTitle('Find five senior Android engineers in Mexico and add the best three to the Android job')).toBe('Find five senior Android engineers in Mexico and add the...')
+    expect(threadTitle('x'.repeat(80))).toBe('x'.repeat(60) + '...')
+  })
+})
+
+describe('lists', () => {
+  const rows = listRowsFrom([
+    { key: 'a', name: 'Ana Ruiz', title: 'Designer', company: 'Kavak', location: 'Mexico City', lane: 'gio', candidate_id: 'c1', linkedin_url: null, match_score: 82.4 },
+    { key: 'b', name: '  Luis   Mora ', title: null, company: null, location: null, lane: 'apollo', candidate_id: null, linkedin_url: 'https://www.linkedin.com/in/luis/', match_score: null },
+    { name: 'No key' },
+  ])
+  it('cleans the rows and keeps the keys', () => {
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toMatchObject({ key: 'a', name: 'Ana Ruiz', match_score: 82, candidate_id: 'c1' })
+    expect(rows[1]).toMatchObject({ key: 'b', name: 'Luis Mora', lane: 'apollo', match_score: null })
+    expect(rows[2].key).toBe('row-2')
+    expect(listRowsFrom('nope')).toEqual([])
+  })
+  it('keeps only picks that name a row, once each, with a short why', () => {
+    const { title, picks } = picksFrom({ title: ' Top three ', picks: [{ key: 'b', why: 'Fintech design lead' }, { key: 'zzz', why: 'made up' }, { key: 'b', why: 'again' }, { key: 'a', why: null }] }, rows)
+    expect(title).toBe('Top three')
+    expect(picks).toEqual([{ key: 'b', why: 'Fintech design lead' }, { key: 'a', why: null }])
+    expect(picksFrom({ picks: 'x' }, rows).picks).toEqual([])
+  })
+  it('words the new steps', () => {
+    expect(stepLabel('job_brief', { job_id: 'job-1' }, names)).toBe('Reading Head of Design')
+    expect(stepDetail('job_brief', {}, { active: 12, stages: 5 }, names)).toBe('12 active candidates, 5 stages')
+    expect(stepLabel('pick_people', {}, names)).toBe('Picking people')
+    expect(stepDetail('pick_people', {}, { picked: 3 }, names)).toBe('3 picked')
+    expect(stepDetail('pick_people', {}, { picked: 0 }, names)).toBe('Nobody picked')
   })
 })
 
@@ -239,13 +302,19 @@ describe('usage and output', () => {
   it('shows the panel a run without its transcript', () => {
     const view = runView({
       id: 'r1', goal: 'g', status: 'waiting',
-      steps: [{ id: 's1', kind: 'ask', label: 'Spend 3 credits?', detail: null, state: 'waiting', at: 'now' }],
+      turns: [{ n: 1, text: 'Find designers', jobs: [], at: 't0', reply: 'Here are five.' }, { n: 2, text: 'Add the first two', jobs: [{ id: 'job-1', title: 'Head of Design', job_code: null }], at: 't1', reply: null }],
+      steps: [{ id: 's1', kind: 'ask', label: 'Spend 3 credits?', detail: null, state: 'waiting', at: 'now', turn: 2 }, { id: 's0', kind: 'tool', label: 'old', detail: null, state: 'done', at: 'then' }],
       pending: { kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3, held: [{ type: 'tool_result', tool_use_id: 'x', content: 'secret' }] },
       report: null, error: null, usage: { ...EMPTY_USAGE, turns: 2, input: 1500, output: 300, adds: 1 }, created_at: 't0', finished_at: null,
     })
     expect(view.pending).toEqual({ id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3 })
     expect(JSON.stringify(view)).not.toContain('secret')
     expect(view.usage).toEqual({ turns: 2, tokens: 1800, adds: 1, lookups: 0 })
+    expect(view.title).toBe('Find designers')
+    expect(view.turns).toHaveLength(2)
+    expect(view.report).toBe('Here are five.')
+    expect(view.steps.map((s) => s.turn)).toEqual([2, 1])
+    expect(threadSummary({ id: 'r1', goal: 'g', status: 'done', steps: [], pending: null, report: null, error: null, usage: null, created_at: 't0', finished_at: null, turns: view.turns })).toMatchObject({ title: 'Find designers', messages: 2 })
     expect(shouldContinue('running', null)).toBe(true)
     expect(shouldContinue('waiting', view.pending as never)).toBe(false)
     expect(shouldContinue('done', null)).toBe(false)

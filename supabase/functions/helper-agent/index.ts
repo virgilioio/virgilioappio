@@ -1,27 +1,31 @@
-// helper-agent (Gio Helper, phase 3a, 2026-12-18)
+// helper-agent (Gio Helper: the agent, 2026-12-18; the chat shell's threads the same day)
 //
-// "Let Gio work": the side panel hands Gio a goal ("Add them to the right job",
-// "Find five people like this one and add the best to the Head of Design job")
-// and Gio carries it out step by step with Claude and the panel's own tools.
+// The side panel is a conversation with Gio. Each message the recruiter writes
+// goes into a thread (one helper_runs row) with a note on what page is in front
+// of them and the briefs of the jobs they tagged with @; Gio carries it out
+// step by step with Claude and the panel's own tools, asks when it needs a yes,
+// and answers in a few sentences. Later messages continue the same thread.
 //
 // One request is one stretch of work (STEP_BUDGET_MS, ROUNDS_PER_STEP): the
-// server appends what the panel answered, asks the model, runs the tools it
-// called, and hands back at a question for the recruiter (ask_user), at the
-// final report, or when the stretch's budget is spent (then the panel calls
-// again while `continue` is true). The whole run lives in helper_runs: the
-// transcript, the steps the panel shows, the permissions a yes gave, usage.
+// server appends what came in, asks the model, runs the tools it called, and
+// hands back at a question for the recruiter (ask_user), at Gio's answer, or
+// when the stretch's budget is spent (then the panel calls again while
+// `continue` is true). The row keeps the transcript, the turns, the steps the
+// panel shows, the permissions a yes gave, usage.
 //
-//   start   { goal, context: { person?, linkedin_url?, candidate_id? } }
-//   step    { run_id, answer?: { id, yes, text? } }
-//   stop    { run_id }
-//   get     { run_id }
-//   list    today's runs
+//   start    { message, context, jobs? }      a new thread
+//   message  { run_id, text, context, jobs? } the next message in a thread
+//   step     { run_id, answer?: { id, yes, text? } }
+//   stop     { run_id }
+//   get      { run_id }
+//   list     the last days' threads
 //
 // Who: the signed-in person, talent-pool rule (as chrome-extension-api). Every
 // tool that touches Gio goes through chrome-extension-api in the caller's own
-// name, so the rules and the words are the panel's own; the two reads that
-// need more (open jobs with their ids, Gio Fit dossiers) run under RLS here.
-// The gates (credits, the sixth add) are enforced here, never by the model.
+// name, so the rules and the words are the panel's own; the reads that need
+// more (open jobs with their ids, Gio Fit dossiers, a job's brief) run under
+// RLS here. The gates (credits, the sixth add) are enforced here, never by the
+// model.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import Anthropic from 'npm:@anthropic-ai/sdk';
@@ -29,11 +33,12 @@ import { handlePreflight, corsHeadersFor } from "../_shared/cors.ts";
 import { callerFromRequest, type Caller, TALENT_POOL_REFUSED } from "../_shared/caller.ts";
 import { normalizeLinkedinUrl, shapePerson, type LinkedinPerson } from "../_shared/linkedinProfile.ts";
 import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
+import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
-  AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS,
-  addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, goalMessage, lookupErrorWords, overCap, reportFrom, runView, shouldContinue,
-  spendPermission, stepDetail, stepLabel, toolResultText, toolUses,
-  type AgentContext, type AgentJob, type HeldResult, type Names, type Pending, type Permission, type RunRow, type RunStatus, type Step, type Usage,
+  AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
+  addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, listRowsFrom, lookupErrorWords, overCap, picksFrom, repliedResult, reportFrom, runView, shouldContinue,
+  spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage,
+  type AgentContext, type AgentJob, type HeldResult, type ListData, type Names, type PageNow, type Pending, type Permission, type RunRow, type RunStatus, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -41,6 +46,7 @@ const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? '';
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 const MODEL_TIMEOUT_MS = 100_000;
+const TZ = 'America/Mexico_City';
 
 const admin = createClient(SUPABASE_URL, SERVICE_KEY);
 
@@ -69,6 +75,7 @@ function userClient(authHeader: string): SupabaseClient {
 
 const nowIso = () => new Date().toISOString();
 const newId = () => crypto.randomUUID();
+const dayOf = (iso: string | Date) => new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ });
 
 // ---------- the panel's own tools, in the caller's name ----------
 
@@ -189,6 +196,7 @@ interface RunRecord extends RunRow {
   tenant_id: string;
   user_id: string;
   context: Json;
+  turns: Turn[];
   messages: unknown[];
   steps: Step[];
   pending: Pending | null;
@@ -197,41 +205,50 @@ interface RunRecord extends RunRow {
 }
 
 function recordFrom(row: Json): RunRecord {
+  const context = (row.context && typeof row.context === 'object' ? row.context : {}) as Json;
   return {
     id: String(row.id),
     tenant_id: String(row.tenant_id),
     user_id: String(row.user_id),
     goal: String(row.goal ?? ''),
     status: (row.status as RunStatus) ?? 'running',
-    context: (row.context && typeof row.context === 'object' ? row.context : {}) as Json,
+    context,
+    turns: turnsFrom(context.turns),
     messages: Array.isArray(row.messages) ? row.messages : [],
-    steps: Array.isArray(row.steps) ? (row.steps as Step[]) : [],
+    steps: Array.isArray(row.steps) ? (row.steps as Step[]).map((s) => ({ ...s, turn: typeof s.turn === 'number' ? s.turn : 1 })) : [],
     pending: row.pending && typeof row.pending === 'object' ? (row.pending as Pending) : null,
     permissions: Array.isArray(row.permissions) ? (row.permissions as Permission[]) : [],
     usage: { ...EMPTY_USAGE, ...((row.usage && typeof row.usage === 'object' ? row.usage : {}) as Partial<Usage>) },
     report: (row.report as string | null) ?? null,
     error: (row.error as string | null) ?? null,
     created_at: String(row.created_at),
+    updated_at: (row.updated_at as string | null) ?? null,
     finished_at: (row.finished_at as string | null) ?? null,
   };
 }
 
-const RUN_COLUMNS = 'id, tenant_id, user_id, goal, status, context, messages, steps, pending, permissions, usage, report, error, created_at, finished_at, working_until';
+/** The row as the panel's view reads it (turns travel inside context). */
+function viewOf(run: RunRecord) {
+  return runView({ ...run, turns: run.turns });
+}
+
+const RUN_COLUMNS = 'id, tenant_id, user_id, goal, status, context, messages, steps, pending, permissions, usage, report, error, created_at, updated_at, finished_at, working_until';
+const ALL_STATUSES = ['running', 'waiting', 'done', 'stopped', 'failed'];
 
 async function loadRun(ctx: Ctx, runId: string): Promise<RunRecord> {
   const { data } = await admin.from('helper_runs').select(RUN_COLUMNS).eq('id', runId).eq('user_id', ctx.caller.userId).maybeSingle();
-  if (!data) throw new Refusal('This run is not one of yours.', 404, 'NOT_FOUND');
+  if (!data) throw new Refusal('This conversation is not one of yours.', 404, 'NOT_FOUND');
   return recordFrom(data as Json);
 }
 
 /** Takes the lease on a run so one server call at a time drives it. */
-async function claimRun(ctx: Ctx, runId: string): Promise<RunRecord | null> {
+async function claimRun(ctx: Ctx, runId: string, statuses: string[]): Promise<RunRecord | null> {
   const { data } = await admin
     .from('helper_runs')
     .update({ working_until: new Date(Date.now() + LEASE_MS).toISOString() })
     .eq('id', runId)
     .eq('user_id', ctx.caller.userId)
-    .in('status', ['running', 'waiting'])
+    .in('status', statuses)
     .or(`working_until.is.null,working_until.lt.${nowIso()}`)
     .select(RUN_COLUMNS)
     .maybeSingle();
@@ -251,6 +268,7 @@ async function saveRun(run: RunRecord, release = false) {
     .from('helper_runs')
     .update({
       status: run.status,
+      context: { ...run.context, turns: run.turns },
       messages: run.messages,
       steps: run.steps,
       pending: run.pending,
@@ -267,8 +285,11 @@ async function saveRun(run: RunRecord, release = false) {
   if (error) console.error('[helper-agent] save failed:', error.message);
 }
 
-function pushStep(run: RunRecord, step: Omit<Step, 'id' | 'at'> & { id?: string }): Step {
-  const s: Step = { id: step.id ?? newId(), kind: step.kind, label: step.label, detail: step.detail, state: step.state, at: nowIso() };
+const currentTurn = (run: RunRecord) => Math.max(1, run.turns.length);
+
+function pushStep(run: RunRecord, step: Omit<Step, 'id' | 'at' | 'turn'> & { id?: string }): Step {
+  const s: Step = { id: step.id ?? newId(), kind: step.kind, label: step.label, detail: step.detail, state: step.state, at: nowIso(), turn: currentTurn(run) };
+  if (step.data) s.data = step.data;
   run.steps = [...run.steps, s];
   return s;
 }
@@ -277,11 +298,83 @@ function setStep(run: RunRecord, id: string, patch: Partial<Step>) {
   run.steps = run.steps.map((s) => (s.id === id ? { ...s, ...patch } : s));
 }
 
+// ---------- the page in front of the recruiter ----------
+
+function pageNow(run: RunRecord): PageNow {
+  const person = run.context.person as LinkedinPerson | null | undefined;
+  const inGio = run.context.in_gio as CandidateLite | null | undefined;
+  const kindRaw = typeof run.context.page_kind === 'string' ? run.context.page_kind : null;
+  const title = typeof run.context.page_title === 'string' ? run.context.page_title : null;
+  if (person?.name || run.context.linkedin_url) {
+    const role = person ? [person.current_title, person.current_company].filter(Boolean).join(' at ') : '';
+    return { kind: 'profile', title, person_name: person?.name ?? null, person_line: role || null, in_gio_name: inGio?.name ?? null };
+  }
+  const kind = kindRaw === 'search' || kindRaw === 'linkedin' || kindRaw === 'gio' || kindRaw === 'other' ? kindRaw : 'none';
+  return { kind, title, person_name: null, person_line: null, in_gio_name: null };
+}
+
+/**
+ * What the panel says is open now: the profile it read, the candidate it
+ * matched, the kind of page. Gio is looked up only when the page changed.
+ */
+async function applyPage(ctx: Ctx, run: RunRecord, raw: Json | null) {
+  if (!raw) return;
+  const person = raw.person ? shapePerson(raw.person, (raw.person as Json).linkedin_url as string | undefined) : null;
+  const linkedin_url = normalizeLinkedinUrl(typeof raw.linkedin_url === 'string' ? raw.linkedin_url : person?.linkedin_url ?? null);
+  const candidateId = typeof raw.candidate_id === 'string' ? raw.candidate_id : null;
+  const kind = typeof raw.page_kind === 'string' ? raw.page_kind.slice(0, 20) : typeof raw.page === 'string' ? raw.page.slice(0, 20) : null;
+  const title = typeof raw.page_title === 'string' ? raw.page_title.slice(0, 120) : null;
+
+  const before = run.context;
+  const samePerson = linkedin_url && before.linkedin_url === linkedin_url;
+  let inGio = samePerson ? ((before.in_gio as CandidateLite | null | undefined) ?? null) : null;
+  if (candidateId && (!inGio || inGio.id !== candidateId)) {
+    const r = await callApi(ctx, 'lookup', { candidate_id: candidateId });
+    inGio = r.ok ? liteCandidate(r.data.candidate as Json | undefined) : null;
+  } else if (!inGio && !samePerson && (linkedin_url || person?.email)) {
+    const r = await callApi(ctx, 'lookup', { linkedin_url, email: person?.email ?? null, name: person?.name ?? null, company: person?.current_company ?? null });
+    if (r.ok && r.data.exists === true) inGio = liteCandidate(r.data.candidate as Json | undefined);
+  }
+  run.context = {
+    ...before,
+    person: person && person.name ? person : samePerson ? before.person ?? null : null,
+    linkedin_url,
+    in_gio: inGio,
+    page_kind: kind,
+    page_title: title,
+  };
+}
+
+/** The briefs of the jobs a message tagged, and the chips the turn keeps. */
+async function taggedJobs(ctx: Ctx, run: RunRecord, ids: unknown, names: Names): Promise<{ briefs: string[]; jobs: TurnJob[] }> {
+  const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string').slice(0, BRIEF_TAGS_PER_MESSAGE);
+  const briefs: string[] = [];
+  const jobs: TurnJob[] = [];
+  for (const id of list) {
+    const brief = await readJobBrief(ctx.user, id);
+    if (!brief) {
+      briefs.push(`The tagged job ${id} is not one the recruiter can open.`);
+      continue;
+    }
+    names.jobs[brief.id] = brief.title;
+    jobs.push({ id: brief.id, title: brief.title, job_code: brief.job_code });
+    briefs.push(renderJobBrief(brief));
+  }
+  if (jobs.length) {
+    const known = (Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string }>;
+    const merged = new Map(known.map((j) => [j.id, j]));
+    for (const j of jobs) merged.set(j.id, { id: j.id, title: j.title });
+    run.context = { ...run.context, jobs: [...merged.values()] };
+  }
+  return { briefs, jobs };
+}
+
 // ---------- tools ----------
 
 interface ToolOutcome {
   data: Json;
   error: boolean;
+  list?: ListData;
 }
 
 function namesFor(run: RunRecord): Names {
@@ -305,7 +398,10 @@ function candidatePerson(c: CandidateLite | null): Json | null {
 
 async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, names: Names): Promise<ToolOutcome> {
   const gate = gateFor(name, input, { usage: run.usage, permissions: run.permissions });
-  if (!gate.ok) return { data: { refused: 'permission_needed', permission: gate.permission, how: gate.why }, error: false };
+  if (gate.ok === false) {
+    const refused: Json = { refused: 'permission_needed', permission: gate.permission, how: gate.why };
+    return { data: refused, error: false };
+  }
 
   switch (name) {
     case 'lookup_person': {
@@ -325,6 +421,13 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       for (const j of jobs) names.jobs[j.id] = j.title;
       run.context = { ...run.context, jobs: jobs.map((j) => ({ id: j.id, title: j.title })) };
       return { data: { jobs }, error: false };
+    }
+    case 'job_brief': {
+      if (typeof input.job_id !== 'string') return { data: { error: 'job_id is needed.' }, error: true };
+      const brief = await readJobBrief(ctx.user, input.job_id);
+      if (!brief) return { data: { error: 'This job is not one you can open.' }, error: true };
+      names.jobs[brief.id] = brief.title;
+      return { data: { active: brief.candidates.length, stages: brief.stages.length, text: renderJobBrief(brief) }, error: false };
     }
     case 'job_stages': {
       const r = await callApi(ctx, 'stages', { job_id: input.job_id });
@@ -354,6 +457,7 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       run.usage = { ...run.usage, adds: run.usage.adds + 1 };
       if (gate.permission) run.permissions = spendPermission(run.permissions, gate.permission.id);
       const c = liteCandidate(r.data.candidate as Json | undefined);
+      if (input.who === 'profile' && c) run.context = { ...run.context, in_gio: c };
       return { data: { candidate_action: r.data.candidate_action, association: r.data.association ?? null, candidate: c }, error: false };
     }
     case 'find_people': {
@@ -364,11 +468,26 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       if (!created.ok) return { data: created.data, error: true };
       const ran = await callApi(ctx, 'find_run', { project_id: created.data.project_id }, 145_000);
       if (!ran.ok) return { data: { ...ran.data, url: created.data.url }, error: true };
-      const rows = (Array.isArray(ran.data.rows) ? (ran.data.rows as Json[]) : []).slice(0, 10).map((r) => ({
-        name: r.name, title: r.title, company: r.company, location: r.location, lane: r.lane,
-        candidate_id: r.candidate_id ?? null, linkedin_url: r.linkedin_url ?? null, match_score: r.match_score ?? null,
-      }));
-      return { data: { name: created.data.name, url: created.data.url, criteria: created.data.criteria, counts: ran.data.counts, rows }, error: false };
+      const rows = listRowsFrom(ran.data.rows);
+      const counts = (ran.data.counts ?? { gio: 0, pdl: 0, apollo: 0, total: 0 }) as ListData['counts'];
+      const list: ListData = {
+        project_id: String(created.data.project_id),
+        name: String(created.data.name ?? 'Find search'),
+        url: String(created.data.url ?? `/find/${created.data.project_id}`),
+        counts,
+        rows,
+        title: null,
+        picks: null,
+      };
+      return { data: { project_id: list.project_id, name: list.name, url: list.url, criteria: created.data.criteria, counts, rows }, error: false, list };
+    }
+    case 'pick_people': {
+      const projectId = typeof input.project_id === 'string' ? input.project_id : null;
+      const step = projectId ? [...run.steps].reverse().find((s) => s.kind === 'list' && s.data?.project_id === projectId) : null;
+      if (!step || !step.data) return { data: { error: 'No search with that project_id in this conversation; call find_people first.' }, error: true };
+      const { title, picks } = picksFrom(input, step.data.rows);
+      setStep(run, step.id, { data: { ...step.data, title, picks } });
+      return { data: { picked: picks.length, picks }, error: false };
     }
     case 'find_contact_details': {
       const r = await callApi(ctx, 'contact_details', { candidate_id: input.candidate_id, phone: input.phone === true }, 90_000);
@@ -393,7 +512,7 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
 // ---------- the model ----------
 
 function anthropic(): Anthropic {
-  if (!ANTHROPIC_API_KEY) throw new Refusal('Let Gio work is not set up yet.', 500, 'NOT_CONFIGURED');
+  if (!ANTHROPIC_API_KEY) throw new Refusal('Gio Helper is not set up yet.', 500, 'NOT_CONFIGURED');
   return new Anthropic({ apiKey: ANTHROPIC_API_KEY, timeout: MODEL_TIMEOUT_MS, maxRetries: 1 });
 }
 
@@ -442,9 +561,15 @@ async function buildContext(ctx: Ctx, run: RunRecord): Promise<AgentContext> {
     inGio: inGio ? { id: inGio.id, name: inGio.name, email: inGio.email, url: inGio.url, jobs: inGio.jobs } : null,
     dossiers: list,
     jobs,
-    today: new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' }),
+    today: dayOf(new Date()),
     userName: ((profile.data ?? {}) as { full_name?: string | null }).full_name ?? null,
   };
+}
+
+function setReply(run: RunRecord, text: string) {
+  const n = currentTurn(run);
+  run.turns = run.turns.map((t) => (t.n === n ? { ...t, reply: text } : t));
+  run.report = text;
 }
 
 /** One stretch of work on a run; the run is saved as it goes and released at the end. */
@@ -454,7 +579,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
   if (run.pending && run.pending.kind === 'ask') {
     if (!answer) {
       await saveRun(run, true);
-      return { run: runView(run), continue: false };
+      return { run: viewOf(run), continue: false };
     }
     const at = nowIso();
     const { content, permission } = answerResult(run.pending, answer, `perm_${newId().slice(0, 8)}`, at);
@@ -465,7 +590,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     run.status = 'running';
     await saveRun(run);
   } else if (run.pending) {
-    // Browser steps arrive in phase 3b; until then nothing waits on the panel this way.
+    // Browser steps arrive later; until then nothing waits on the panel this way.
     run.pending = null;
     run.status = 'running';
   }
@@ -484,7 +609,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     }
     if (overCap(run.usage)) {
       run.status = 'failed';
-      run.error = 'Gio reached this run\'s limit before finishing. The steps above are what it did.';
+      run.error = 'This conversation reached its limit. Start a new one to go on.';
       break;
     }
     rounds += 1;
@@ -504,12 +629,12 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
 
     if (response.stop_reason === 'refusal') {
       run.status = 'failed';
-      run.error = 'Gio could not help with this goal.';
+      run.error = 'Gio could not help with this.';
       break;
     }
     if (response.stop_reason === 'max_tokens') {
       run.status = 'failed';
-      run.error = 'Gio\'s answer was cut off. Try a smaller goal.';
+      run.error = 'Gio\'s answer was cut off. Ask for less at once.';
       break;
     }
     const uses = toolUses(response.content);
@@ -518,9 +643,8 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         await saveRun(run);
         continue;
       }
-      run.report = reportFrom(response.content) || 'Done.';
+      setReply(run, reportFrom(response.content) || 'Done.');
       run.status = 'done';
-      pushStep(run, { kind: 'report', label: 'Reported', detail: null, state: 'done' });
       break;
     }
 
@@ -540,7 +664,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         : outcome.data.refused === 'permission_needed'
           ? 'Needs your OK'
           : stepDetail(u.name, u.input, outcome.data, names);
-      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail });
+      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail, ...(outcome.list ? { kind: 'list', data: outcome.list } : {}) });
       results.push({ type: 'tool_result', tool_use_id: u.id, content: toolResultText(outcome.data), ...(outcome.error ? { is_error: true } : {}) });
     }
     if (ask) {
@@ -555,43 +679,41 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
   }
 
   await saveRun(run, true);
-  return { run: runView(run), continue: shouldContinue(run.status, run.pending) };
+  return { run: viewOf(run), continue: shouldContinue(run.status, run.pending) };
 }
 
 // ---------- actions ----------
 
+function messageText(body: Json): string {
+  const raw = typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : typeof body.goal === 'string' ? body.goal : '';
+  const text = raw.trim().slice(0, GOAL_MAX);
+  if (text.length < 2) throw new Refusal('Write something for Gio first.', 400, 'BAD_REQUEST');
+  return text;
+}
+
 async function handleStart(ctx: Ctx, body: Json) {
-  const goal = typeof body.goal === 'string' ? body.goal.trim().slice(0, GOAL_MAX) : '';
-  if (goal.length < 3) throw new Refusal('Tell Gio what to do first.', 400, 'BAD_REQUEST');
+  const text = messageText(body);
   const { data: today } = await admin.rpc('helper_runs_today', { _user: ctx.caller.userId });
   if (typeof today === 'number' && today >= RUNS_PER_DAY) {
-    throw new Refusal(`You have started ${RUNS_PER_DAY} runs today. Gio can take more tomorrow.`, 429, 'DAILY_CAP');
+    throw new Refusal(`You have started ${RUNS_PER_DAY} conversations today. Gio can take more tomorrow.`, 429, 'DAILY_CAP');
   }
-  const raw = (body.context ?? {}) as Json;
-  const person = raw.person ? shapePerson(raw.person, (raw.person as Json).linkedin_url as string | undefined) : null;
-  const linkedin_url = normalizeLinkedinUrl(typeof raw.linkedin_url === 'string' ? raw.linkedin_url : person?.linkedin_url ?? null);
-  let inGio: CandidateLite | null = null;
-  if (typeof raw.candidate_id === 'string') {
-    const r = await callApi(ctx, 'lookup', { candidate_id: raw.candidate_id });
-    if (r.ok) inGio = liteCandidate(r.data.candidate as Json | undefined);
-  } else if (linkedin_url || person?.email) {
-    const r = await callApi(ctx, 'lookup', { linkedin_url, email: person?.email ?? null, name: person?.name ?? null, company: person?.current_company ?? null });
-    if (r.ok && r.data.exists === true) inGio = liteCandidate(r.data.candidate as Json | undefined);
-  }
-  const context: Json = {
-    person: person && person.name ? person : null,
-    linkedin_url,
-    in_gio: inGio,
-    page: typeof raw.page === 'string' ? raw.page.slice(0, 40) : null,
+  const at = nowIso();
+  const draft: RunRecord = {
+    id: '', tenant_id: ctx.tenantId, user_id: ctx.caller.userId, goal: text, status: 'running', context: {}, turns: [], messages: [], steps: [],
+    pending: null, permissions: [], usage: { ...EMPTY_USAGE }, report: null, error: null, created_at: at, updated_at: at, finished_at: null,
   };
+  await applyPage(ctx, draft, (body.context ?? null) as Json | null);
+  const names = namesFor(draft);
+  const { briefs, jobs } = await taggedJobs(ctx, draft, body.jobs, names);
+  draft.turns = [{ n: 1, text, jobs, at, reply: null }];
   const { data, error } = await admin
     .from('helper_runs')
     .insert({
       tenant_id: ctx.tenantId,
       user_id: ctx.caller.userId,
-      goal,
-      context,
-      messages: [{ role: 'user', content: [{ type: 'text', text: goalMessage(goal) }] }],
+      goal: text,
+      context: { ...draft.context, turns: draft.turns },
+      messages: [{ role: 'user', content: [{ type: 'text', text: userMessage(text, pageNow(draft), briefs) }] }],
       working_until: new Date(Date.now() + LEASE_MS).toISOString(),
     })
     .select(RUN_COLUMNS)
@@ -603,16 +725,49 @@ async function handleStart(ctx: Ctx, body: Json) {
   return await agentStep(ctx, recordFrom(data as Json), null);
 }
 
+async function handleMessage(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
+  const text = messageText(body);
+  const run = await claimRun(ctx, runId, ALL_STATUSES);
+  if (!run) {
+    await loadRun(ctx, runId);
+    throw new Refusal('Gio is still working on this conversation.', 409, 'BUSY');
+  }
+  if (run.turns.length >= MESSAGES_PER_THREAD) {
+    await saveRun(run, true);
+    throw new Refusal('This conversation is full. Start a new one to go on.', 409, 'THREAD_FULL');
+  }
+  const at = nowIso();
+  const head: unknown[] = [];
+  if (run.pending && run.pending.kind === 'ask') {
+    // The recruiter wrote instead of answering: the question closes without a yes.
+    setStep(run, run.pending.id, { state: 'answered', detail: `Replied: ${text.slice(0, 200)}` });
+    head.push(...run.pending.held, { type: 'tool_result', tool_use_id: run.pending.id, content: repliedResult(text) });
+  }
+  run.pending = null;
+  await applyPage(ctx, run, (body.context ?? null) as Json | null);
+  const names = namesFor(run);
+  const { briefs, jobs } = await taggedJobs(ctx, run, body.jobs, names);
+  run.turns = [...run.turns, { n: run.turns.length + 1, text, jobs, at, reply: null }];
+  run.messages = [...run.messages, { role: 'user', content: [...head, { type: 'text', text: userMessage(text, pageNow(run), briefs) }] }];
+  run.status = 'running';
+  run.error = null;
+  run.finished_at = null;
+  await saveRun(run);
+  return await agentStep(ctx, run, null);
+}
+
 async function handleStep(ctx: Ctx, body: Json) {
   const runId = typeof body.run_id === 'string' ? body.run_id : null;
   if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
   const raw = body.answer && typeof body.answer === 'object' ? (body.answer as Json) : null;
   const answer = raw && typeof raw.yes === 'boolean' ? { yes: raw.yes, text: typeof raw.text === 'string' ? raw.text : null } : null;
-  const run = await claimRun(ctx, runId);
+  const run = await claimRun(ctx, runId, ['running', 'waiting']);
   if (!run) {
     const existing = await loadRun(ctx, runId);
-    if (existing.status === 'running' || existing.status === 'waiting') throw new Refusal('Gio is still working on this run.', 409, 'BUSY');
-    return { run: runView(existing), continue: false };
+    if (existing.status === 'running' || existing.status === 'waiting') throw new Refusal('Gio is still working on this conversation.', 409, 'BUSY');
+    return { run: viewOf(existing), continue: false };
   }
   if (answer && (!run.pending || run.pending.kind !== 'ask' || (typeof raw?.id === 'string' && raw.id !== run.pending.id))) {
     await saveRun(run, true);
@@ -636,29 +791,31 @@ async function handleStop(ctx: Ctx, body: Json) {
     markStopped(run);
     await admin.from('helper_runs').update({ steps: run.steps, working_until: null }).eq('id', run.id).eq('status', 'stopped');
   }
-  return { run: runView(run), continue: false };
+  return { run: viewOf(run), continue: false };
 }
 
 async function handleGet(ctx: Ctx, body: Json) {
   const runId = typeof body.run_id === 'string' ? body.run_id : null;
   if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
   const run = await loadRun(ctx, runId);
-  return { run: runView(run), continue: false };
+  return { run: viewOf(run), continue: false };
 }
 
 async function handleList(ctx: Ctx) {
-  const { data } = await admin
-    .from('helper_runs')
-    .select(RUN_COLUMNS)
-    .eq('user_id', ctx.caller.userId)
-    .order('created_at', { ascending: false })
-    .limit(RUNS_PER_DAY);
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
-  const runs = ((data ?? []) as Json[])
-    .map((r) => recordFrom(r))
-    .filter((r) => new Date(r.created_at).toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' }) === today)
-    .map((r) => runView(r));
-  return { runs, left: Math.max(0, RUNS_PER_DAY - runs.length) };
+  const since = new Date(Date.now() - THREAD_LIST_DAYS * 86400000).toISOString();
+  const [{ data }, { data: today }] = await Promise.all([
+    admin
+      .from('helper_runs')
+      .select(RUN_COLUMNS)
+      .eq('user_id', ctx.caller.userId)
+      .gte('created_at', since)
+      .order('updated_at', { ascending: false })
+      .limit(30),
+    admin.rpc('helper_runs_today', { _user: ctx.caller.userId }),
+  ]);
+  const threads = ((data ?? []) as Json[]).map((r) => recordFrom(r)).map((r) => threadSummary({ ...r, turns: r.turns }));
+  const used = typeof today === 'number' ? today : 0;
+  return { threads, left: Math.max(0, RUNS_PER_DAY - used) };
 }
 
 // ---------- router ----------
@@ -698,6 +855,7 @@ serve(async (req) => {
 
     switch (action) {
       case 'start': return json(await handleStart(ctx, body));
+      case 'message': return json(await handleMessage(ctx, body));
       case 'step': return json(await handleStep(ctx, body));
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));
