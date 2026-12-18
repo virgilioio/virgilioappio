@@ -21,8 +21,12 @@ import { type AskDossier, type AskJob, type AskPerson, dossierBlock, personBlock
 export const AGENT_MODEL = 'claude-opus-5-5'
 export const AGENT_EFFORT = 'medium'
 export const AGENT_MAX_OUTPUT = 4096
-/** Tokens a thread may use in all (input, output and cache traffic). */
-export const RUN_TOKEN_CAP = 800_000
+/**
+ * What a thread may spend, in fresh-input-token equivalents (costUnits): about USD 8 at
+ * Opus 5.5's prices. Counting cache re-reads at full weight stopped a one-dollar
+ * conversation at 18 browser steps (2026-12-18): re-reads cost a twentieth of fresh input.
+ */
+export const RUN_COST_CAP = 2_000_000
 /** Threads a person may start per day. */
 export const RUNS_PER_DAY = 20
 /** Model calls a thread may make before Gio stops. */
@@ -62,7 +66,7 @@ export const CONNECT_NOTE_MAX = 200
 export const MESSAGE_MAX = 1900
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
-export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send'
+export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send' | 'plan'
 export type StepState = 'running' | 'done' | 'failed' | 'waiting' | 'answered'
 
 export interface ListRow {
@@ -431,8 +435,13 @@ export function tokensUsed(usage: Usage): number {
   return usage.input + usage.output + usage.cache_read + usage.cache_write
 }
 
+/** Spend in fresh-input-token equivalents: cache writes 1.25x, cache reads 0.05x, output 5x (Opus 5.5's price ratios). */
+export function costUnits(usage: Usage): number {
+  return usage.input + usage.cache_write * 1.25 + usage.cache_read * 0.05 + usage.output * 5
+}
+
 export function overCap(usage: Usage): boolean {
-  return tokensUsed(usage) >= RUN_TOKEN_CAP || usage.turns >= TURNS_PER_RUN
+  return costUnits(usage) >= RUN_COST_CAP || usage.turns >= TURNS_PER_RUN
 }
 
 export function usageLine(usage: Usage): string {
@@ -592,6 +601,12 @@ export const AGENT_TOOLS = [
     false,
   ),
   tool(
+    'share_plan',
+    'Show the recruiter your plan for a task of several steps, in one or two plain sentences (what you will do, where, how many), before you start it. Then start at once in the same turn: the recruiter can stop you. Once per message, before the first step.',
+    { plan: S },
+    ['plan'],
+  ),
+  tool(
     'link_search',
     'File a Find search under a job afterwards: the search find_people ran without one (mode "similar" or "prompt"), once the recruiter chose the job. The search then shows on the job in Gio and the list card names the job.',
     { project_id: S, job_id: S },
@@ -719,11 +734,17 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '',
     'How you work:',
     '- Match the request. A question, an opinion, advice or a draft gets a direct answer from what you know and what Gio holds (job briefs, lookups, Gio Fit); call only the tools that answer it. Search for people only when the recruiter asks for people, or a search is clearly what they need.',
+    '- Understand before you act. Read the request for what the recruiter wants in the end (a shortlist for a job, a few names to reach out to, an answer), and work toward that, not only the words. Use what Gio knows: their open jobs and each job\'s brief (must-haves, places, pay, who is already in each stage), the person on the page and their Gio record.',
+    '- Ask when it matters. If the request leaves open something that changes the result (which job, where to search, how many people, whether to reach out), ask one short question with ask_user and options, your best guess first with recommended=true. One question at a time, never about what you can find out yourself, never when the request is clear: then just do it.',
+    '- A task of several steps (a search, browsing, a shortlist, outreach) starts with share_plan: one or two sentences on what you will do, where and how many; then go on at once.',
     '- Act, do not narrate. Call tools; keep text for your answer. Use the context below before calling tools that would only repeat it.',
     '- Each message starts with PAGE NOW: what is in front of the recruiter at that moment (a LinkedIn profile, a search, nothing). "them", "this person", "her" mean the person on that page unless the recruiter says otherwise. The CONTEXT block below describes the latest page.',
     '- A message may tag jobs with @: their briefs come with the message (details, plan with stage ids, who is in each stage, team). Use them; do not call job_brief again for a tagged job.',
     '- Pick the right job on evidence: the person\'s title, skills and place against each job\'s must-haves, place and years. When two jobs fit, say which and why; when none fits, say so and add nobody.',
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
+    '- Where to search: you choose. Gio Find (find_people) searches Gio\'s own records and its people data by title, skills, seniority and place; it cannot filter by current or past employer, school or connection. LinkedIn (people search, or Recruiter when the recruiter uses it) filters by everything LinkedIn shows: current and past company, network, school, location. Requests that name employers ("SDRs at Deel, Rippling and similar"), the recruiter\'s network, or LinkedIn go to LinkedIn; a role, place and skills with no names go to Gio Find. When both would work, say in the plan which you chose and why; ask with options only when the choice changes the result.',
+    '- "Companies like X": name the similar companies yourself from what you know (for Deel or Remote: Oyster, Papaya Global, Multiplier, Velocity Global, Globalization Partners, Rippling) and say in the plan which you added.',
+    '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills). Open https://www.linkedin.com/search/results/people/?keywords= with the words encoded, then set the page\'s filters (Locations, Current company) by clicking, reading the page after each step. Open a profile only when the search row does not tell you enough. Leave out people the brief shows already in the job (lookup_person tells you whether someone is in Gio), and end with list_people: the people found, your best first, a few words each on why.',
     '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
@@ -980,7 +1001,7 @@ export interface Names {
   elements?: Record<number, string>
 }
 
-const refLabel = (names: Names, ref: unknown): string | null => (typeof ref === 'number' && names.elements && names.elements[ref]) || null
+export const refLabel = (names: Names, ref: unknown): string | null => (typeof ref === 'number' && names.elements && names.elements[ref]) || null
 
 function quoteShort(text: unknown, max = 60): string {
   const t = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''

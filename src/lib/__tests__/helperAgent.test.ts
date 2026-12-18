@@ -5,7 +5,8 @@ import {
   optionalParams,
   EMPTY_USAGE,
   FREE_ADDS,
-  RUN_TOKEN_CAP,
+  RUN_COST_CAP,
+  costUnits,
   TURNS_PER_RUN,
   addUsage,
   agentSystemPrompt,
@@ -83,7 +84,7 @@ describe('tools', () => {
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'link_search',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -321,8 +322,12 @@ describe('usage and output', () => {
     let u = addUsage(EMPTY_USAGE, { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 300 }, 'claude-opus-5-5')
     expect(u).toMatchObject({ turns: 1, input: 1000, output: 200, cache_read: 5000, cache_write: 300, model: 'claude-opus-5-5' })
     expect(overCap(u)).toBe(false)
-    u = { ...u, input: RUN_TOKEN_CAP }
+    u = { ...u, input: RUN_COST_CAP }
     expect(overCap(u)).toBe(true)
+    // The SDR conversation that stopped at 800k counted tokens: by cost it used about a ninth.
+    const sdr = { ...EMPTY_USAGE, turns: 24, input: 54, output: 8319, cache_read: 702826, cache_write: 120496 }
+    expect(overCap(sdr)).toBe(false)
+    expect(costUnits(sdr)).toBeLessThan(RUN_COST_CAP / 8)
     expect(overCap({ ...EMPTY_USAGE, turns: TURNS_PER_RUN })).toBe(true)
     expect(addUsage(EMPTY_USAGE, null, null).turns).toBe(1)
   })
@@ -618,5 +623,16 @@ describe('choices and people read off a page (2026-12-18)', () => {
     const names = AGENT_TOOLS.map((t) => t.name)
     expect(names).toContain('list_people')
     expect(names).toContain('link_search')
+  })
+})
+
+describe('judgment in the instructions (2026-12-18)', () => {
+  it('says where to search, when to ask and to share a plan', () => {
+    const p = agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-18', userName: 'Allan' })
+    expect(p).toContain('it cannot filter by current or past employer')
+    expect(p).toContain('Requests that name employers')
+    expect(p).toContain('Ask when it matters')
+    expect(p).toContain('starts with share_plan')
+    expect(p).toContain('end with list_people')
   })
 })

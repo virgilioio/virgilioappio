@@ -41,7 +41,7 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  cutText, pageListFrom, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  cutText, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
@@ -987,7 +987,20 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         const url = u.name === 'open_page' ? openableUrl(u.input.url) : null;
         if (cap) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: cap }), is_error: true });
         else if (u.name === 'open_page' && !url) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'Gio opens only https addresses on linkedin.com (Recruiter included) and app.gogio.io.' }), is_error: true });
-        else browserCalls.push({ id: u.id, name: u.name, input: u.name === 'open_page' ? { url } : u.input });
+        else if ((u.name === 'click' || u.name === 'type_text') && browserCalls.length) {
+          // [ref]s belong to the page as last read; after another step in this round they may name something else.
+          results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'Not run: the [ref] numbers belong to the page as you last read it, and an earlier step in this round changes the page. Read that step\'s result, then click with the new numbers.' }), is_error: true });
+        } else {
+          const expect = u.name === 'click' || u.name === 'type_text' ? refLabel(names, u.input.ref) : null;
+          browserCalls.push({ id: u.id, name: u.name, input: u.name === 'open_page' ? { url } : expect ? { ...u.input, expect } : u.input });
+        }
+        continue;
+      }
+      if (u.name === 'share_plan') {
+        // The plan shows above the folded steps; nothing runs.
+        const plan = typeof u.input.plan === 'string' ? cutText(u.input.plan.trim(), 400) : '';
+        if (plan) pushStep(run, { kind: 'plan', label: plan, detail: null, state: 'done' });
+        results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(plan ? { shown: true, next: 'Start the first step now.' } : { error: 'The plan is empty.' }), ...(plan ? {} : { is_error: true }) });
         continue;
       }
       const step = pushStep(run, { kind: 'tool', label: stepLabel(u.name, u.input, names), detail: null, state: 'running' });
