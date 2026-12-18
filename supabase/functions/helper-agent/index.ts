@@ -643,8 +643,11 @@ async function askModel(client: Anthropic, system: string, messages: unknown[]) 
   const params: any = {
     model: AGENT_MODEL,
     max_tokens: AGENT_MAX_OUTPUT,
-    betas: ['server-side-fallback-2026-07-01'],
+    betas: ['server-side-fallback-2026-07-01', 'thinking-binding-controls-2026-08-01'],
     fallbacks: 'default',
+    // Reasoning made under other instructions or tools (an earlier message, an older version of
+    // Gio) is dropped instead of refusing the whole conversation.
+    thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: { effort: AGENT_EFFORT },
     // Page text can carry half an emoji; the API refuses the whole request over one.
     system: [{ type: 'text', text: wellFormed(system), cache_control: { type: 'ephemeral' } }],
@@ -652,6 +655,21 @@ async function askModel(client: Anthropic, system: string, messages: unknown[]) 
     messages: withCacheMark(wellFormed(messages)),
   };
   return await client.beta.messages.create(params);
+}
+
+/**
+ * Gio's instructions for this message, written once and kept on the run until the recruiter
+ * writes again. The API ties each piece of Gio's reasoning to the exact instructions and tools
+ * it was made under; rebuilding them every stretch (a job changed, a Gio Fit came in) made it
+ * drop that reasoning between tool steps, or refuse the conversation outright (2026-12-18).
+ */
+async function systemFor(ctx: Ctx, run: RunRecord): Promise<string> {
+  const turn = currentTurn(run);
+  const kept = run.context.system as { turn?: number; text?: string } | null | undefined;
+  if (kept && kept.turn === turn && typeof kept.text === 'string' && kept.text) return kept.text;
+  const text = agentSystemPrompt(await buildContext(ctx, run));
+  run.context = { ...run.context, system: { turn, text } as unknown as Json };
+  return text;
 }
 
 async function buildContext(ctx: Ctx, run: RunRecord): Promise<AgentContext> {
@@ -888,7 +906,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
   const names = namesFor(run);
   const counts = await readCounts(ctx);
   const client = anthropic();
-  const system = agentSystemPrompt(await buildContext(ctx, run));
+  const system = await systemFor(ctx, run);
   const started = Date.now();
   let rounds = 0;
 
