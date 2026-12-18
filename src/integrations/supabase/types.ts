@@ -3602,6 +3602,235 @@ export type Database = {
         }
         Relationships: []
       }
+      helper_runs: {
+        Row: {
+          context: NonNullable<Json>
+          created_at: string
+          error: string | null
+          finished_at: string | null
+          goal: string
+          id: string
+          messages: NonNullable<Json>
+          pending: Json | null
+          permissions: NonNullable<Json>
+          report: string | null
+          status: string
+          steps: NonNullable<Json>
+          tenant_id: string
+          updated_at: string
+          usage: NonNullable<Json>
+          user_id: string
+          working_until: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          context?: NonNullable<Json>
+          created_at?: string
+          error?: string | null
+          finished_at?: string | null
+          goal: string
+          id?: string
+          messages?: NonNullable<Json>
+          pending?: Json | null
+          permissions?: NonNullable<Json>
+          report?: string | null
+          status?: string
+          steps?: NonNullable<Json>
+          tenant_id: string
+          updated_at?: string
+          usage?: NonNullable<Json>
+          user_id: string
+          working_until?: string | null
+        }
+        Update: {
+          context?: NonNullable<Json>
+          created_at?: string
+          error?: string | null
+          finished_at?: string | null
+          goal?: string
+          id?: string
+          messages?: NonNullable<Json>
+          pending?: Json | null
+          permissions?: NonNullable<Json>
+          report?: string | null
+          status?: string
+          steps?: NonNullable<Json>
+          tenant_id?: string
+          updated_at?: string
+          usage?: NonNullable<Json>
+          user_id?: string
+          working_until?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "helper_runs_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      home_task_items: {
+        Row: {
+          added_by: string | null
+          attachment_id: string | null
+          created_at: string
+          home_task_id: string
+          id: string
+          kind: string
+          label: string | null
+          removed_at: string | null
+          removed_by: string | null
+          url: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          added_by?: string | null
+          attachment_id?: string | null
+          created_at?: string
+          home_task_id: string
+          id?: string
+          kind: string
+          label?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          url?: string | null
+        }
+        Update: {
+          added_by?: string | null
+          attachment_id?: string | null
+          created_at?: string
+          home_task_id?: string
+          id?: string
+          kind?: string
+          label?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "home_task_items_attachment_id_fkey"
+            columns: ["attachment_id"]
+            isOneToOne: false
+            referencedRelation: "candidate_attachments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "home_task_items_home_task_id_fkey"
+            columns: ["home_task_id"]
+            isOneToOne: false
+            referencedRelation: "home_tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      home_tasks: {
+        Row: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          association_id: string
+          candidate_id: string
+          closed_at?: string | null
+          closed_reason?: string | null
+          code: string
+          created_at?: string
+          due_at?: string | null
+          id?: string
+          jhs_id: string
+          job_id: string
+          note?: string | null
+          opened_at?: string | null
+          reopened_at?: string | null
+          sent_at?: string | null
+          sent_by?: string | null
+          shown_to_client?: boolean
+          submitted_at?: string | null
+          submitted_by_team?: string | null
+          submitted_late?: boolean
+          tenant_id: string
+          updated_at?: string
+          updated_submission_at?: string | null
+        }
+        Update: {
+          association_id?: string
+          candidate_id?: string
+          closed_at?: string | null
+          closed_reason?: string | null
+          code?: string
+          created_at?: string
+          due_at?: string | null
+          id?: string
+          jhs_id?: string
+          job_id?: string
+          note?: string | null
+          opened_at?: string | null
+          reopened_at?: string | null
+          sent_at?: string | null
+          sent_by?: string | null
+          shown_to_client?: boolean
+          submitted_at?: string | null
+          submitted_by_team?: string | null
+          submitted_late?: boolean
+          tenant_id?: string
+          updated_at?: string
+          updated_submission_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "home_tasks_association_id_fkey"
+            columns: ["association_id"]
+            isOneToOne: false
+            referencedRelation: "job_candidate_associations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "home_tasks_candidate_id_fkey"
+            columns: ["candidate_id"]
+            isOneToOne: false
+            referencedRelation: "candidates"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "home_tasks_jhs_id_fkey"
+            columns: ["jhs_id"]
+            isOneToOne: false
+            referencedRelation: "job_hiring_stages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "home_tasks_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       inbox_thread_state: {
         Row: {
           done_at: string | null
@@ -4286,9 +4515,13 @@ export type Database = {
       }
       job_hiring_stages: {
         Row: {
+          assessment_mode: string | null
           created_at: string
           created_by: string | null
           custom_stage_name: string | null
+          home_task_brief: string | null
+          home_task_due_days: number | null
+          home_task_submit: string
           id: string
           interview_duration_minutes: number | null
           interview_format: string | null
@@ -4309,9 +4542,13 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          assessment_mode?: string | null
           created_at?: string
           created_by?: string | null
           custom_stage_name?: string | null
+          home_task_brief?: string | null
+          home_task_due_days?: number | null
+          home_task_submit?: string
           id?: string
           interview_duration_minutes?: number | null
           interview_format?: string | null
@@ -4331,9 +4568,13 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          assessment_mode?: string | null
           created_at?: string
           created_by?: string | null
           custom_stage_name?: string | null
+          home_task_brief?: string | null
+          home_task_due_days?: number | null
+          home_task_submit?: string
           id?: string
           interview_duration_minutes?: number | null
           interview_format?: string | null
@@ -4917,6 +5158,64 @@ export type Database = {
             columns: ["stage_instance_id"]
             isOneToOne: false
             referencedRelation: "job_hiring_stages"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      job_stage_task_files: {
+        Row: {
+          created_at: string
+          file_name: string
+          id: string
+          jhs_id: string
+          job_id: string
+          mime_type: string | null
+          removed_at: string | null
+          removed_by: string | null
+          size_bytes: number | null
+          storage_path: string
+          uploaded_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          file_name: string
+          id?: string
+          jhs_id: string
+          job_id: string
+          mime_type?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          size_bytes?: number | null
+          storage_path: string
+          uploaded_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          file_name?: string
+          id?: string
+          jhs_id?: string
+          job_id?: string
+          mime_type?: string | null
+          removed_at?: string | null
+          removed_by?: string | null
+          size_bytes?: number | null
+          storage_path?: string
+          uploaded_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "job_stage_task_files_jhs_id_fkey"
+            columns: ["jhs_id"]
+            isOneToOne: false
+            referencedRelation: "job_hiring_stages"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_stage_task_files_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "jobs"
             referencedColumns: ["id"]
           },
         ]
@@ -13042,11 +13341,315 @@ export type Database = {
         Args: { _tenant_id: string }
         Returns: boolean
       }
+      helper_runs_today: { Args: { _user: string }; Returns: number }
       hire_offer_for: {
         Args: { p_candidate: string; p_job: string; p_opening: string }
         Returns: string
       }
       hire_salary_sync: { Args: { p_opening: string }; Returns: boolean }
+      home_task_add_items: {
+        Args: { _files: Json; _links: Json; _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_can_act: { Args: { _job: string }; Returns: boolean }
+      home_task_ensure: {
+        Args: { _association: string; _jhs: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_extend: {
+        Args: { _due: string; _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_handed_in: {
+        Args: { _actor: string; _again: boolean; _task: string }
+        Returns: undefined
+      }
+      home_task_log: {
+        Args: {
+          _event: string
+          _extra?: Json
+          _task: string
+          _title: string
+          _user: string
+        }
+        Returns: undefined
+      }
+      home_task_mark_sent: {
+        Args: { _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_mark_sent_as: {
+        Args: { _task: string; _user: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_new_code: { Args: Record<PropertyKey, never>; Returns: string }
+      home_task_public_submit: {
+        Args: { _code: string; _files: Json; _links: Json; _note: string }
+        Returns: Json
+      }
+      home_task_public_view: {
+        Args: { _code: string; _record_open?: boolean }
+        Returns: Json
+      }
+      home_task_reopen: {
+        Args: { _due?: string; _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_review_recipients: {
+        Args: { _task: string }
+        Returns: {
+          email: string
+          first_name: string
+          user_id: string
+        }[]
+      }
+      home_task_reviewers: { Args: { _jhs: string }; Returns: string[] }
+      home_task_row_for_team: {
+        Args: { _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_scored: { Args: { _task: string }; Returns: boolean }
+      home_task_set_item_removed: {
+        Args: { _item: string; _removed: boolean }
+        Returns: undefined
+      }
+      home_task_set_shown: {
+        Args: { _shown: boolean; _task: string }
+        Returns: {
+          association_id: string
+          candidate_id: string
+          closed_at: string | null
+          closed_reason: string | null
+          code: string
+          created_at: string
+          due_at: string | null
+          id: string
+          jhs_id: string
+          job_id: string
+          note: string | null
+          opened_at: string | null
+          reopened_at: string | null
+          sent_at: string | null
+          sent_by: string | null
+          shown_to_client: boolean
+          submitted_at: string | null
+          submitted_by_team: string | null
+          submitted_late: boolean
+          tenant_id: string
+          updated_at: string
+          updated_submission_at: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "home_tasks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      home_task_state: { Args: { _task: string }; Returns: string }
       iban_valid: { Args: { _iban: string }; Returns: boolean }
       identity_email: { Args: { p: string }; Returns: string }
       identity_phone: { Args: { p: string }; Returns: string }
@@ -13851,6 +14454,21 @@ export type Database = {
       }
       provenance_source_for: { Args: { p_source: string }; Returns: string }
       queue_done_today: { Args: Record<PropertyKey, never>; Returns: number }
+      queue_home_tasks: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          association_id: string
+          candidate_id: string
+          candidate_name: string
+          jhs_id: string
+          job_id: string
+          job_title: string
+          stage_name: string
+          submitted_at: string
+          submitted_late: boolean
+          task_id: string
+        }[]
+      }
       queue_replies: {
         Args: { _days?: number }
         Returns: {
@@ -14501,6 +15119,7 @@ export type Database = {
         Args: { record_id: string; table_name: string }
         Returns: Json
       }
+      stage_is_home_task: { Args: { _jhs: string }; Returns: boolean }
       sync_all_postings_field_order: {
         Args: Record<PropertyKey, never>
         Returns: undefined
