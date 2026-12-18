@@ -495,9 +495,20 @@ export function pageNote(p: PageNow | null): string {
   return `PAGE NOW: ${p.title ?? 'a page outside LinkedIn'}.`
 }
 
-/** The recruiter's message as the model reads it: the page, the tagged briefs, the words. */
-export function userMessage(text: string, page: PageNow | null, briefs: string[]): string {
+/** Things the recruiter did in the panel since Gio's last answer (a list saved to a job), told on the next message. */
+export const NOTES_MAX = 12
+
+export function noteLines(notes: string[]): string[] {
+  const kept = notes.filter((n) => typeof n === 'string' && n.trim()).slice(-NOTES_MAX)
+  if (!kept.length) return []
+  return ['SINCE YOUR LAST ANSWER (done by the recruiter in the panel, not by you):', ...kept.map((n) => `- ${n.trim().slice(0, 300)}`)]
+}
+
+/** The recruiter's message as the model reads it: the page, what they did meanwhile, the tagged briefs, the words. */
+export function userMessage(text: string, page: PageNow | null, briefs: string[], notes: string[] = []): string {
   const parts: string[] = [pageNote(page)]
+  const since = noteLines(notes)
+  if (since.length) parts.push('', ...since)
   for (const b of briefs) parts.push('', 'TAGGED JOB BRIEF', b)
   parts.push('', `MESSAGE: ${text.trim()}`)
   return parts.join('\n')

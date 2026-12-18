@@ -14,6 +14,8 @@ import {
   jobsBlock,
   listRowsFrom,
   lookupErrorWords,
+  NOTES_MAX,
+  noteLines,
   overCap,
   pageNote,
   picksFrom,
@@ -230,6 +232,12 @@ describe('messages in a thread', () => {
     expect(m.split('\n')[0]).toContain('PAGE NOW')
     expect(m).toContain('TAGGED JOB BRIEF\nJOB: Head of Design | id job-1')
     expect(m.endsWith('MESSAGE: Who fits @Head of Design?')).toBe(true)
+  })
+  it('tells Gio what the recruiter did in the panel meanwhile', () => {
+    const m = userMessage('Now the next five', null, [], ['Saved 5 people to Head of Design at Screening', '  '])
+    expect(m).toContain('SINCE YOUR LAST ANSWER (done by the recruiter in the panel, not by you):\n- Saved 5 people to Head of Design at Screening')
+    expect(noteLines([])).toEqual([])
+    expect(noteLines(Array.from({ length: 20 }, (_, i) => `n${i}`))).toHaveLength(NOTES_MAX + 1)
   })
   it('a typed reply closes a question without a permission', () => {
     const r = JSON.parse(repliedResult('  Only the ones in Mexico  '))

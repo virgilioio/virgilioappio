@@ -5,7 +5,7 @@
 //   read_profile     the visible text of a LinkedIn profile -> a structured person
 //   lookup           is this person already in Gio, in which jobs, with what Gio Fit
 //   jobs / stages    open jobs the caller can see, and a job's plan
-//   add              put the person in the talent pool or a job (and queue Gio Fit)
+//   add              put the person (or a candidate by id) in the talent pool or a job (and queue Gio Fit)
 //   resume           save a PDF as the candidate's resume; Gio re-reads and re-scores
 //   contact_details  find their email, title, history or phone for credits
 //   ask              Gio answers about the person on screen (phase 2, 2026-12-18)
@@ -337,8 +337,10 @@ async function queueGioFit(jobId: string, associationId: string, jobStatus: stri
 }
 
 async function handleAdd(ctx: Ctx, body: Json) {
-  const person = shapePerson(body.person, (body.person as Json | undefined)?.linkedin_url as string | undefined);
-  if (!person.name) throw new Refusal('Gio needs at least a name to add someone.', 400, 'BAD_REQUEST');
+  // Someone already in Gio can be named by id (a list card's Save, 2026-12-18); anyone else comes as a person.
+  const fromId = typeof body.candidate_id === 'string' && body.candidate_id ? body.candidate_id : null;
+  const person = shapePerson(body.person ?? {}, (body.person as Json | undefined)?.linkedin_url as string | undefined);
+  if (!fromId && !person.name) throw new Refusal('Gio needs at least a name to add someone.', 400, 'BAD_REQUEST');
   const target = (body.target ?? {}) as { kind?: string; job_id?: string; stage_id?: string | null };
   const toJob = target.kind === 'job';
   if (toJob && typeof target.job_id !== 'string') throw new Refusal('Pick a job.', 400, 'BAD_REQUEST');
@@ -346,13 +348,20 @@ async function handleAdd(ctx: Ctx, body: Json) {
   if (job && job.tenant_id && job.tenant_id !== ctx.tenantId) throw new Refusal('This job belongs to another workspace.', 403, 'NOT_ALLOWED');
 
   // Same person already in Gio? (find_candidate_matches, the one rule.)
-  const match = await findExistingCandidate(admin, ctx.tenantId, {
-    candidate_name: person.name, email: person.email, phone: person.phone,
-    linkedin_url: person.linkedin_url, company_current: person.current_company,
-  });
+  const match = fromId
+    ? null
+    : await findExistingCandidate(admin, ctx.tenantId, {
+      candidate_name: person.name, email: person.email, phone: person.phone,
+      linkedin_url: person.linkedin_url, company_current: person.current_company,
+    });
   let candidateId: string;
   let candidateAction: 'created' | 'updated';
-  if (match) {
+  if (fromId) {
+    const { data: known } = await ctx.user.from('candidates').select('id').eq('id', fromId).is('deleted_at', null).maybeSingle();
+    if (!known) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
+    candidateId = fromId;
+    candidateAction = 'updated';
+  } else if (match) {
     candidateId = match.id;
     candidateAction = 'updated';
     // What their profile shows now, through the one path for outside data.
@@ -393,7 +402,7 @@ async function handleAdd(ctx: Ctx, body: Json) {
   }
 
   // Their positions, only when Gio has none yet (a resume's history wins).
-  const rows = workRowsFrom(candidateId, person);
+  const rows = person.name ? workRowsFrom(candidateId, person) : [];
   if (rows.length) {
     const { count } = await admin.from('candidate_work_experience').select('id', { count: 'exact', head: true }).eq('candidate_id', candidateId);
     if ((count ?? 0) === 0) {

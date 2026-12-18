@@ -16,6 +16,7 @@
 //   start    { message, context, jobs? }      a new thread
 //   message  { run_id, text, context, jobs? } the next message in a thread
 //   step     { run_id, answer?: { id, yes, text? } }
+//   note     { run_id, text }                 what the recruiter did in the panel (a list saved), told on the next message
 //   stop     { run_id }
 //   get      { run_id }
 //   list     the last days' threads
@@ -35,7 +36,7 @@ import { normalizeLinkedinUrl, shapePerson, type LinkedinPerson } from "../_shar
 import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
-  AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
+  AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, listRowsFrom, lookupErrorWords, overCap, picksFrom, repliedResult, reportFrom, runView, shouldContinue,
   spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage,
   type AgentContext, type AgentJob, type HeldResult, type ListData, type Names, type PageNow, type Pending, type Permission, type RunRow, type RunStatus, type Step, type Turn, type TurnJob, type Usage,
@@ -749,8 +750,10 @@ async function handleMessage(ctx: Ctx, body: Json) {
   await applyPage(ctx, run, (body.context ?? null) as Json | null);
   const names = namesFor(run);
   const { briefs, jobs } = await taggedJobs(ctx, run, body.jobs, names);
+  const notes = (Array.isArray(run.context.notes) ? run.context.notes : []).filter((n): n is string => typeof n === 'string');
+  run.context = { ...run.context, notes: [] };
   run.turns = [...run.turns, { n: run.turns.length + 1, text, jobs, at, reply: null }];
-  run.messages = [...run.messages, { role: 'user', content: [...head, { type: 'text', text: userMessage(text, pageNow(run), briefs) }] }];
+  run.messages = [...run.messages, { role: 'user', content: [...head, { type: 'text', text: userMessage(text, pageNow(run), briefs, notes) }] }];
   run.status = 'running';
   run.error = null;
   run.finished_at = null;
@@ -774,6 +777,23 @@ async function handleStep(ctx: Ctx, body: Json) {
     throw new Refusal('That question is not waiting any more.', 409, 'NOT_WAITING');
   }
   return await agentStep(ctx, run, answer);
+}
+
+/** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
+async function handleNote(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 300) : '';
+  if (!runId || !text) throw new Refusal('run_id and text are needed.', 400, 'BAD_REQUEST');
+  const run = await loadRun(ctx, runId);
+  const notes = (Array.isArray(run.context.notes) ? run.context.notes : []).filter((n): n is string => typeof n === 'string');
+  const step: Step = { id: newId(), kind: 'note', label: text, detail: null, state: 'done', at: nowIso(), turn: currentTurn(run) };
+  const { error } = await admin
+    .from('helper_runs')
+    .update({ context: { ...run.context, turns: run.turns, notes: [...notes, text].slice(-NOTES_MAX) }, steps: [...run.steps, step] })
+    .eq('id', run.id)
+    .eq('user_id', ctx.caller.userId);
+  if (error) console.error('[helper-agent] note failed:', error.message);
+  return { run: viewOf({ ...run, steps: [...run.steps, step] }), continue: false };
 }
 
 async function handleStop(ctx: Ctx, body: Json) {
@@ -857,6 +877,7 @@ serve(async (req) => {
       case 'start': return json(await handleStart(ctx, body));
       case 'message': return json(await handleMessage(ctx, body));
       case 'step': return json(await handleStep(ctx, body));
+      case 'note': return json(await handleNote(ctx, body));
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));
       case 'list': return json(await handleList(ctx));
