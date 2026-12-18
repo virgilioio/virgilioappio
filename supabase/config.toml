@@ -397,3 +397,6 @@ verify_jwt = false
 
 [functions.chrome-extension-api]
 verify_jwt = false
+
+[functions.helper-agent]
+verify_jwt = false

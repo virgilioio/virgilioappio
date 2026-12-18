@@ -188,7 +188,7 @@ export function overCap(usage: Usage): boolean {
 
 export function usageLine(usage: Usage): string {
   const k = (v: number) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))
-  return `${usage.turns} turn${usage.turns === 1 ? '' : 's'} \u00b7 ${k(tokensUsed(usage))} tokens`
+  return `${usage.turns} turn${usage.turns === 1 ? '' : 's'} · ${k(tokensUsed(usage))} tokens`
 }
 
 // ---------- tools ----------
@@ -317,7 +317,7 @@ export function jobsBlock(jobs: AgentJob[]): string[] {
       : null
     out.push(`  - ${j.title}${j.job_code ? ` (${j.job_code})` : ''}${j.client ? ` for ${j.client}` : ''} | id ${j.id}`)
     const facts = [places.length ? places.join(' / ') : null, j.work_mode, years, pay].filter(Boolean)
-    if (facts.length) out.push(`      ${facts.join(' \u00b7 ')}`)
+    if (facts.length) out.push(`      ${facts.join(' · ')}`)
     if (skills.length) out.push(`      skills: ${skills.join(', ')}`)
   }
   return out
@@ -328,7 +328,7 @@ export function inGioBlock(c: AgentContext['inGio']): string[] {
   const out = [`IN GIO: yes, candidate id ${c.id}${c.name ? ` (${c.name})` : ''}${c.email ? `, ${c.email}` : ''}`]
   if (!c.jobs.length) out.push('  In no job (talent pool only)')
   for (const j of c.jobs) {
-    out.push(`  - ${j.job_title} | job id ${j.job_id}${j.stage_name ? ` \u00b7 ${j.stage_name}` : ''}${j.status ? ` \u00b7 ${j.status}` : ''}${j.fit_score != null ? ` \u00b7 Gio Fit ${j.fit_score}` : ''}`)
+    out.push(`  - ${j.job_title} | job id ${j.job_id}${j.stage_name ? ` · ${j.stage_name}` : ''}${j.status ? ` · ${j.status}` : ''}${j.fit_score != null ? ` · Gio Fit ${j.fit_score}` : ''}`)
   }
   return out
 }
