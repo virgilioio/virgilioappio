@@ -641,6 +641,13 @@ export const AGENT_TOOLS = [
     ['kind', 'name', 'linkedin_id'],
     false,
   ),
+  tool(
+    'save_people',
+    'Save people from a list card in this conversation to a job and stage, or the talent pool, in full: for each one you open their LinkedIn profile in your tab, read it all (about, experience, education, skills, place), take LinkedIn\'s Save to PDF as their resume when they have none, and save them; Gio Fit then scores each once, with everything. People already in Gio are just added. project_id is the card\'s; keys the rows to save (leave out for the card\'s picks); job_id and stage_id for a job (ask which first, as for a search), none for the talent pool. Counts as a profile open per person. Use this, never add_to_gio, for people on a list.',
+    { project_id: S, keys: { type: 'array', items: S }, job_id: SN, stage_id: SN, permission_id: SN },
+    ['project_id'],
+    false,
+  ),
   // ---- browser tools: run by the extension in the tab Gio works in, in front of the recruiter ----
   tool(
     'open_page',
@@ -775,6 +782,7 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- "Companies like X": name the similar companies yourself from what you know (for Deel or Remote: Oyster, Papaya Global, Multiplier, Velocity Global, Globalization Partners, Rippling) and say in the plan which you added.',
     '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills), and use LinkedIn\'s filters, not only the search bar: linkedin_search makes the address with them set (network, locations, current and past companies, industries, schools, title, profile language) and keywords in LinkedIn\'s Boolean (("Android" OR "Kotlin") AND fintech NOT intern: OR and NOT in capitals, phrases in quotes, parentheses to group). Put each idea in its own filter: a place in locations, an employer in current_companies or past_companies ("worked at" is past, "works at" current, "has been at" both), seniority words in title, skills in keywords; keep keywords to a few words, since LinkedIn matches every one. Then open_page with its url, set on the page any filter it names under needs (once per workspace: remember_linkedin_id keeps the number), and read the results: the filters bar shows what is set. Too few results: loosen one filter at a time (network first, then keywords) and say which. Open a profile only when the search row does not tell you enough. Leave out people the brief shows already in the job (lookup_person tells you whether someone is in Gio), and end with list_people with the filters it ran with: the people found, your best first, a few words each on why.',
     '- A LinkedIn Recruiter search: Recruiter keeps its filters in the column beside the results (Job titles, Locations, Skills and assessments, Companies, Years of experience, Seniority, Industries, Schools, Spoken languages, Keywords, and the Spotlights such as Open to work). Set each with its own field: click the filter, type the name into its field, read the page, click Recruiter\'s suggestion that matches, read the page again and check it shows as set (a job title or company can be current, past or both: pick the one the request means). Put Boolean in Keywords as above. Recruiter\'s Save search, Save to project, Add to project, Hide and Message change things: never click them. Then read the results and end with list_people as for LinkedIn.',    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
+    '- Saving people from a list card: save_people, never add_to_gio. It opens each profile, reads it all, takes LinkedIn\'s Save to PDF as the resume and saves them, so Gio Fit has what it needs. It takes a while (about 20 seconds a person): say so in the plan for more than a few. Afterwards say who came without a resume (LinkedIn gave no PDF) and who could not be saved.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
@@ -1134,6 +1142,11 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return 'Listing the people found'
     case 'linkedin_search':
       return 'Building the LinkedIn search'
+    case 'save_people': {
+      const n = Array.isArray(input.rows) ? input.rows.length : 0
+      const to = typeof input.label === 'string' ? input.label : 'the talent pool'
+      return n === 1 ? `Saving 1 person to ${to}` : `Saving ${n} people to ${to}`
+    }
     case 'remember_linkedin_id':
       return `Remembering LinkedIn's number for ${typeof input.name === 'string' && input.name.trim() ? cutText(input.name.trim(), 60) : 'a filter'}`
     case 'link_search':
@@ -1149,6 +1162,153 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
     default:
       return isBrowserTool(name) ? browserStepLabel(name, input, names) : 'Working'
   }
+}
+
+// ---------- saving people in full (2026-12-18) ----------
+
+/** One person a full save goes through, as the extension takes them. */
+export interface SaveRow {
+  key: string
+  name: string
+  linkedin_url: string | null
+  title: string | null
+  company: string | null
+  location: string | null
+  candidate_id: string | null
+}
+
+export type SaveTarget = { kind: 'job'; job_id: string; stage_id: string | null } | { kind: 'pool' }
+
+/** What happened to one person, as the extension answers. */
+export interface SaveOutcome {
+  key: string
+  name: string
+  status: 'saved' | 'already' | 'failed' | 'not_run'
+  /** stored: LinkedIn's PDF is now their resume; kept: they had one; none: no PDF came; null: no profile was opened. */
+  resume: 'stored' | 'kept' | 'none' | null
+  browsed: boolean
+  error: string | null
+}
+
+/** Whether a row needs the browser: someone not in Gio yet, with a LinkedIn profile to open. */
+export function needsBrowse(row: SaveRow): boolean {
+  return !row.candidate_id && !!row.linkedin_url
+}
+
+/** The rows to save from a list card: the keys asked for (else its picks, else none), savable ones only, once each. */
+export function saveRowsFrom(list: ListData, keys: unknown): SaveRow[] {
+  const wanted = Array.isArray(keys) && keys.length
+    ? keys.filter((k): k is string => typeof k === 'string')
+    : (list.picks ?? []).map((p) => p.key)
+  const out: SaveRow[] = []
+  for (const k of [...new Set(wanted)]) {
+    const r = list.rows.find((x) => x.key === k)
+    if (!r || (!r.candidate_id && !r.linkedin_url)) continue
+    out.push({ key: r.key, name: r.name, linkedin_url: r.linkedin_url ?? null, title: r.title ?? null, company: r.company ?? null, location: r.location ?? null, candidate_id: r.candidate_id ?? null })
+  }
+  return out
+}
+
+/** How many profiles a save may open now, within the conversation's and the hour's limits. */
+export function opensLeft(usage: Usage, opensLastHour: number): number {
+  return Math.max(0, Math.min(OPENS_PER_THREAD - usage.opens, OPENS_PER_HOUR - opensLastHour))
+}
+
+/** The rows a save takes now: everyone in Gio already, and as many to browse as the limits leave. */
+export function fitToOpens(rows: SaveRow[], left: number): { rows: SaveRow[]; held: SaveRow[] } {
+  const taken: SaveRow[] = []
+  const held: SaveRow[] = []
+  let browse = 0
+  for (const r of rows) {
+    if (!needsBrowse(r)) taken.push(r)
+    else if (browse < left) {
+      taken.push(r)
+      browse++
+    } else held.push(r)
+  }
+  return { rows: taken, held }
+}
+
+/** A save of more than the free adds needs a live add permission covering the rest. */
+export function saveGate(n: number, usage: Usage, permissions: Permission[], permissionId: unknown): Gate {
+  const free = Math.max(0, FREE_ADDS - usage.adds)
+  if (n <= free) return { ok: true, permission: null }
+  const p = livePermission(permissions, permissionId, 'add')
+  if (p && p.left >= n - free) return { ok: true, permission: p }
+  return {
+    ok: false,
+    permission: 'add',
+    count: n - free,
+    why: `Saving ${n} people needs a yes${free ? ` beyond the ${free} you may still add` : ''}: call ask_user with permission "add" and count ${n - free}, then call save_people again with the permission_id it gives.`,
+  }
+}
+
+/** Outcomes the extension sent back in a save's note; anything malformed is dropped. */
+export function saveOutcomesFrom(note: string | null): SaveOutcome[] {
+  if (!note) return []
+  let raw: unknown
+  try {
+    raw = JSON.parse(note)
+  } catch {
+    return []
+  }
+  const list = raw && typeof raw === 'object' && Array.isArray((raw as { outcomes?: unknown }).outcomes) ? (raw as { outcomes: unknown[] }).outcomes : []
+  const out: SaveOutcome[] = []
+  for (const o of list) {
+    if (!o || typeof o !== 'object') continue
+    const x = o as Record<string, unknown>
+    const status = x.status === 'saved' || x.status === 'already' || x.status === 'failed' || x.status === 'not_run' ? x.status : null
+    if (typeof x.key !== 'string' || !status) continue
+    const resume = x.resume === 'stored' || x.resume === 'kept' || x.resume === 'none' ? x.resume : null
+    out.push({
+      key: x.key,
+      name: typeof x.name === 'string' ? cutText(x.name, 120) : x.key,
+      status,
+      resume,
+      browsed: x.browsed === true,
+      error: typeof x.error === 'string' ? cutText(x.error, 200) : null,
+    })
+  }
+  return out
+}
+
+/** "Saved 5 to Head of Design, 1 already there, 2 without a resume, 1 could not be saved" (joined by a middle dot). */
+export function saveSummary(outcomes: SaveOutcome[], label: string): string {
+  const saved = outcomes.filter((o) => o.status === 'saved').length
+  const already = outcomes.filter((o) => o.status === 'already').length
+  const failed = outcomes.filter((o) => o.status === 'failed').length
+  const notRun = outcomes.filter((o) => o.status === 'not_run').length
+  const noResume = outcomes.filter((o) => (o.status === 'saved' || o.status === 'already') && o.resume === 'none').length
+  const bits: string[] = []
+  if (saved) bits.push(`Saved ${saved} to ${label}`)
+  if (already) bits.push(`${already} already there`)
+  if (noResume) bits.push(`${noResume} without a resume`)
+  if (failed) bits.push(`${failed} could not be saved`)
+  if (notRun) bits.push(`${notRun} not reached`)
+  return bits.length ? bits.join(' \u00b7 ') : `Nothing saved to ${label}`
+}
+
+/** People a single save step takes at most: a save runs about 20 seconds a person, and the rest follow in another call. */
+export const SAVE_PER_CALL = 8
+
+/** What the model reads after a save: who made it, who came without a resume, and what is left. */
+export function saveResultFor(outcomes: SaveOutcome[], later: string[], limited: number, label: string): Record<string, unknown> {
+  const names = (s: SaveOutcome['status'] | 'no_resume') =>
+    outcomes.filter((o) => (s === 'no_resume' ? (o.status === 'saved' || o.status === 'already') && o.resume === 'none' : o.status === s)).map((o) => o.name)
+  const out: Record<string, unknown> = {
+    summary: saveSummary(outcomes, label),
+    saved: names('saved'),
+    already: names('already'),
+    without_resume: names('no_resume'),
+    failed: outcomes.filter((o) => o.status === 'failed').map((o) => ({ name: o.name, error: o.error })),
+  }
+  const notRun = outcomes.filter((o) => o.status === 'not_run')
+  if (notRun.length) {
+    out.not_reached = notRun.map((o) => o.name)
+    out.stopped_because = notRun.find((o) => o.error)?.error ?? null
+  } else if (later.length) out.next = `Call save_people again with keys ${JSON.stringify(later)} for the rest (${SAVE_PER_CALL} at a time).`
+  if (limited) out.held_back = `${limited} more were not opened: the profile limit for now. Tell the recruiter.`
+  return out
 }
 
 // ---------- LinkedIn search filters (2026-12-18) ----------

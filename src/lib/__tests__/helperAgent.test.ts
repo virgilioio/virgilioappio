@@ -14,6 +14,14 @@ import {
   answerResult,
   pageListFrom,
   linkedinIdsInUrl,
+  fitToOpens,
+  needsBrowse,
+  opensLeft,
+  saveGate,
+  saveOutcomesFrom,
+  saveResultFor,
+  saveRowsFrom,
+  saveSummary,
   linkedinLookups,
   linkedinNameKey,
   linkedinSearchResult,
@@ -82,14 +90,14 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id', 'save_people'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id', 'save_people',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -712,5 +720,74 @@ describe('LinkedIn and Recruiter filters (2026-12-18)', () => {
     expect(p).toContain('A LinkedIn Recruiter search')
     expect(p).toContain('Save to project')
     expect(p).toContain('a filter\'s own field')
+  })
+})
+
+describe('saving people in full (2026-12-18)', () => {
+  const list = pageListFrom({
+    title: 'SDRs',
+    people: [
+      { name: 'Ana', linkedin_url: 'https://www.linkedin.com/in/ana', why: 'Deel' },
+      { name: 'Luis', linkedin_url: 'https://www.linkedin.com/in/luis' },
+      { name: 'Diego', linkedin_url: 'https://www.linkedin.com/in/diego', why: 'Rippling' },
+    ],
+  }, 'page_1', null, null)
+
+  it('takes the picks by default, the keys asked for otherwise, once each', () => {
+    expect(saveRowsFrom(list, undefined).map((r) => r.name)).toEqual(['Ana', 'Diego'])
+    expect(saveRowsFrom(list, ['p2', 'p2', 'nope']).map((r) => r.name)).toEqual(['Luis'])
+    expect(needsBrowse({ key: 'a', name: 'A', linkedin_url: 'https://www.linkedin.com/in/a', title: null, company: null, location: null, candidate_id: null })).toBe(true)
+    expect(needsBrowse({ key: 'a', name: 'A', linkedin_url: 'https://www.linkedin.com/in/a', title: null, company: null, location: null, candidate_id: 'c1' })).toBe(false)
+  })
+
+  it('opens only as many profiles as the limits leave; people in Gio need none', () => {
+    const rows = [
+      { key: 'a', name: 'A', linkedin_url: 'https://www.linkedin.com/in/a', title: null, company: null, location: null, candidate_id: null },
+      { key: 'b', name: 'B', linkedin_url: null, title: null, company: null, location: null, candidate_id: 'c2' },
+      { key: 'c', name: 'C', linkedin_url: 'https://www.linkedin.com/in/c', title: null, company: null, location: null, candidate_id: null },
+    ]
+    const { rows: taken, held } = fitToOpens(rows, 1)
+    expect(taken.map((r) => r.key)).toEqual(['a', 'b'])
+    expect(held.map((r) => r.key)).toEqual(['c'])
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 20 }, 0)).toBe(5)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 0 }, 58)).toBe(2)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 30 }, 0)).toBe(0)
+  })
+
+  it('more than the free adds needs a yes that covers the rest', () => {
+    expect(saveGate(3, { ...EMPTY_USAGE, adds: 0 }, [], null).ok).toBe(true)
+    const no = saveGate(8, { ...EMPTY_USAGE, adds: 2 }, [], null)
+    expect(no.ok).toBe(false)
+    if (no.ok === false) expect(no.count).toBe(5)
+    const p = { id: 'perm1', kind: 'add' as const, count: 5, left: 5, at: 'now' }
+    expect(saveGate(8, { ...EMPTY_USAGE, adds: 2 }, [p], 'perm1').ok).toBe(true)
+    expect(saveGate(9, { ...EMPTY_USAGE, adds: 2 }, [p], 'perm1').ok).toBe(false)
+  })
+
+  it('reads the extension\'s outcomes and sums them up in plain words', () => {
+    const note = JSON.stringify({ outcomes: [
+      { key: 'p1', name: 'Ana', status: 'saved', resume: 'stored', browsed: true, error: null },
+      { key: 'p3', name: 'Diego', status: 'saved', resume: 'none', browsed: true, error: null },
+      { key: 'p2', name: 'Luis', status: 'already', resume: 'kept', browsed: false, error: null },
+      { key: 'p4', name: 'Eva', status: 'failed', resume: null, browsed: true, error: 'The job is closed.' },
+      { key: 'p5', name: 'Zoe', status: 'not_run', resume: null, browsed: false, error: null },
+      { key: 'bad', status: 'maybe' },
+    ] })
+    const o = saveOutcomesFrom(note)
+    expect(o).toHaveLength(5)
+    expect(saveSummary(o, 'Senior SDR')).toBe('Saved 2 to Senior SDR \u00b7 1 already there \u00b7 1 without a resume \u00b7 1 could not be saved \u00b7 1 not reached')
+    const r = saveResultFor(o, [], 2, 'Senior SDR')
+    expect(r.without_resume).toEqual(['Diego'])
+    expect(r.failed).toEqual([{ name: 'Eva', error: 'The job is closed.' }])
+    expect(r.not_reached).toEqual(['Zoe'])
+    expect(String(r.held_back)).toContain('2 more')
+    const next = saveResultFor(o.filter((x) => x.status !== 'not_run'), ['p9', 'p10'], 0, 'Senior SDR')
+    expect(String(next.next)).toContain('["p9","p10"]')
+    expect(saveOutcomesFrom('not json')).toEqual([])
+  })
+
+  it('tells Gio to save lists in full, never through add_to_gio', () => {
+    const p = agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-18', userName: 'Allan' })
+    expect(p).toContain('save_people, never add_to_gio')
   })
 })

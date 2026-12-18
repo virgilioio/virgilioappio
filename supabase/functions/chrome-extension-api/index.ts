@@ -5,7 +5,8 @@
 //   read_profile     the visible text of a LinkedIn profile -> a structured person
 //   lookup           is this person already in Gio, in which jobs, with what Gio Fit
 //   jobs / stages    open jobs the caller can see, and a job's plan
-//   add              put the person (or a candidate by id) in the talent pool or a job (and queue Gio Fit)
+//   add              put the person (or a candidate by id) in the talent pool or a job (and queue Gio Fit);
+//                    with resume (LinkedIn's Save to PDF) the PDF becomes their resume when they have none
 //   resume           save a PDF as the candidate's resume; Gio re-reads and re-scores
 //   contact_details  find their email, title, history or phone for credits
 //   ask              Gio answers about the person on screen (phase 2, 2026-12-18)
@@ -417,7 +418,27 @@ async function handleAdd(ctx: Ctx, body: Json) {
     if (!have.length) await admin.from('candidates').update({ skills: person.skills }).eq('id', candidateId);
   }
 
-  let association: { id: string; action: 'added' | 'already_in_job'; fit: 'queued' | 'off' | 'closed' | 'has_score' } | null = null;
+  // LinkedIn's Save to PDF, when Gio caught it (2026-12-18): the resume only when they have
+  // none (a CV someone uploaded is better than LinkedIn's PDF), and then the re-read scores
+  // Gio Fit for every job, once, instead of a score on the thin profile first.
+  let resume: 'stored' | 'kept' | 'none' = 'none';
+  const resumeIn = (body.resume ?? null) as { filename?: unknown; file_base64?: unknown } | null;
+  if (resumeIn && typeof resumeIn.file_base64 === 'string' && resumeIn.file_base64) {
+    const { count } = await admin.from('candidate_attachments').select('id', { count: 'exact', head: true }).eq('candidate_id', candidateId).eq('is_resume', true);
+    if ((count ?? 0) > 0) resume = 'kept';
+    else {
+      const name = typeof resumeIn.filename === 'string' && resumeIn.filename.trim() ? resumeIn.filename.trim().slice(0, 160) : 'LinkedIn profile.pdf';
+      try {
+        await storeResume(ctx, candidateId, name, pdfBytes(resumeIn.file_base64), false);
+        resume = 'stored';
+      } catch (err) {
+        // The person is saved either way; the panel says the resume didn't come.
+        console.warn('[chrome-extension-api] resume with add failed:', err instanceof Error ? err.message : err);
+      }
+    }
+  }
+
+  let association: { id: string; action: 'added' | 'already_in_job'; fit: 'queued' | 'off' | 'closed' | 'has_score' | 'resume' } | null = null;
   if (job) {
     const { data: existing } = await admin
       .from('job_candidate_associations')
@@ -453,12 +474,13 @@ async function handleAdd(ctx: Ctx, body: Json) {
         throw new Refusal('Gio saved the person but could not add them to the job. Open the job and add them there.', 500, 'FAILED');
       }
       const id = (created as { id: string }).id;
-      association = { id, action: 'added', fit: await queueGioFit(job.id, id, job.status) };
+      association = { id, action: 'added', fit: resume === 'stored' ? 'resume' : await queueGioFit(job.id, id, job.status) };
     }
   }
 
+  if (resume === 'stored') startReread(candidateId);
   const candidate = await candidateView(ctx, candidateId);
-  return { candidate_id: candidateId, candidate_action: candidateAction, association, candidate };
+  return { candidate_id: candidateId, candidate_action: candidateAction, association, candidate, resume };
 }
 
 // ---------- resume ----------
@@ -471,14 +493,8 @@ function decodeBase64(data: string): Uint8Array {
   return bytes;
 }
 
-async function handleResume(ctx: Ctx, body: Json) {
-  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
-  const filename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim().slice(0, 160) : 'resume.pdf';
-  const data = typeof body.file_base64 === 'string' ? body.file_base64 : '';
-  if (!candidateId || !data) throw new Refusal('candidate_id and the file are needed.', 400, 'BAD_REQUEST');
-  const { data: visible } = await ctx.user.from('candidates').select('id, candidate_name').eq('id', candidateId).is('deleted_at', null).maybeSingle();
-  if (!visible) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
-
+/** A PDF from base64, or the reason it isn't one. */
+function pdfBytes(data: string): Uint8Array {
   let bytes: Uint8Array;
   try {
     bytes = decodeBase64(data);
@@ -489,7 +505,11 @@ async function handleResume(ctx: Ctx, body: Json) {
   if (bytes.length > RESUME_MAX_BYTES) throw new Refusal('The file is over 15 MB.', 400, 'TOO_LARGE');
   const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
   if (!isPdf) throw new Refusal('Only PDF resumes can be added from here.', 400, 'NOT_PDF');
+  return bytes;
+}
 
+/** Stores a PDF as the candidate's resume; with replace, the resumes before it go (the profile's Replace). */
+async function storeResume(ctx: Ctx, candidateId: string, filename: string, bytes: Uint8Array, replace: boolean): Promise<{ attachment_id: string; file_name: string; replaced: boolean }> {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
   const path = `${candidateId}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.pdf`;
   const { error: upErr } = await admin.storage.from('candidate-attachments').upload(path, bytes, { contentType: 'application/pdf', upsert: false });
@@ -497,7 +517,7 @@ async function handleResume(ctx: Ctx, body: Json) {
     console.error('[chrome-extension-api] resume upload failed:', upErr.message);
     throw new Refusal('Gio could not save the file. Try again.', 500, 'FAILED');
   }
-  const { data: previous } = await admin.from('candidate_attachments').select('id, file_url').eq('candidate_id', candidateId).eq('is_resume', true);
+  const { data: previous } = replace ? await admin.from('candidate_attachments').select('id, file_url').eq('candidate_id', candidateId).eq('is_resume', true) : { data: [] };
   const { data: attachment, error: insErr } = await admin
     .from('candidate_attachments')
     .insert({
@@ -518,13 +538,28 @@ async function handleResume(ctx: Ctx, body: Json) {
     const paths = old.map((o) => o.file_url).filter((p): p is string => !!p);
     if (paths.length) await admin.storage.from('candidate-attachments').remove(paths);
   }
-  // Gio re-reads it and re-scores every active job; the panel follows enrichment_status.
+  return { attachment_id: (attachment as { id: string }).id, file_name: safeName, replaced: old.length > 0 };
+}
+
+/** Gio re-reads the resume and re-scores every active job; the panel follows enrichment_status. */
+function startReread(candidateId: string) {
   fetch(`${SUPABASE_URL}/functions/v1/enrich-candidate-profile`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE_KEY}` },
     body: JSON.stringify({ candidateId, rescoreAllJobs: true }),
   }).catch((e) => console.error('[chrome-extension-api] enrich start failed:', e));
-  return { attachment_id: (attachment as { id: string }).id, file_name: safeName, replaced: old.length > 0 };
+}
+
+async function handleResume(ctx: Ctx, body: Json) {
+  const candidateId = typeof body.candidate_id === 'string' ? body.candidate_id : null;
+  const filename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim().slice(0, 160) : 'resume.pdf';
+  const data = typeof body.file_base64 === 'string' ? body.file_base64 : '';
+  if (!candidateId || !data) throw new Refusal('candidate_id and the file are needed.', 400, 'BAD_REQUEST');
+  const { data: visible } = await ctx.user.from('candidates').select('id, candidate_name').eq('id', candidateId).is('deleted_at', null).maybeSingle();
+  if (!visible) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
+  const stored = await storeResume(ctx, candidateId, filename, pdfBytes(data), true);
+  startReread(candidateId);
+  return stored;
 }
 
 // ---------- contact_details ----------

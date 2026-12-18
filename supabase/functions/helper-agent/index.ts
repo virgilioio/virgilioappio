@@ -41,7 +41,7 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  cutText, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  cutText, FREE_ADDS, OPENS_PER_HOUR, OPENS_PER_THREAD, SAVE_PER_CALL, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
@@ -872,6 +872,22 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
   const blocks: HeldResult[] = [...pending.held];
   for (const call of pending.calls) {
     const result = resultFor(call, results);
+    if (call.name === 'save_people') {
+      const outcomes = result.ok ? saveOutcomesFrom(result.note) : [];
+      const label = typeof call.input.label === 'string' ? call.input.label : 'the talent pool';
+      const later = (Array.isArray(call.input.later) ? call.input.later : []).filter((k): k is string => typeof k === 'string');
+      const limited = typeof call.input.limited === 'number' ? call.input.limited : 0;
+      run.usage = {
+        ...run.usage,
+        opens: run.usage.opens + outcomes.filter((o) => o.browsed).length,
+        adds: run.usage.adds + outcomes.filter((o) => o.status === 'saved').length,
+      };
+      const failed = !result.ok && !outcomes.length;
+      setStep(run, call.id, { state: failed ? 'failed' : 'done', detail: failed ? (result.error ?? 'Did not go through') : saveSummary(outcomes, label) });
+      const content = failed ? pageResultText(result, null) : JSON.stringify(saveResultFor(outcomes, later, limited, label));
+      blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(failed ? { is_error: true } : {}) });
+      continue;
+    }
     if (isSendTool(call.name)) {
       await recordOutreach(ctx, run, call, result);
       const detail = sendStepDetail(sendActionOf(call.name), result);
@@ -1035,6 +1051,36 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         else if (alreadySent(run.context.sent, target.linkedin_url, action)) refuse('You already wrote to this person this way in this conversation. Never twice.');
         else if (!sendTextFrom(action, u.input)) refuse(action === 'connect' ? 'The note is empty.' : 'The message is empty.');
         else send = { id: u.id, name: u.name, input: u.input };
+        continue;
+      }
+      if (u.name === 'save_people') {
+        // A full save is one browser step the extension runs person by person (2026-12-18).
+        const refuse = (why: string) => results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: why }), is_error: true });
+        const projectId = typeof u.input.project_id === 'string' ? u.input.project_id : null;
+        const listStep = projectId ? [...run.steps].reverse().find((st) => st.kind === 'list' && st.data?.project_id === projectId) : null;
+        const all = listStep?.data ? saveRowsFrom(listStep.data, u.input.keys) : [];
+        if (!listStep?.data) refuse('No list card with that project_id in this conversation.');
+        else if (browserCalls.length) refuse('Not run: a save goes on its own. Call it again once the other steps are answered.');
+        else if (!all.length) refuse('None of those rows can be saved: pass the keys of rows with a LinkedIn profile address or a Gio candidate.');
+        else {
+          const gate = saveGate(all.length, run.usage, run.permissions, u.input.permission_id);
+          if (gate.ok === false) {
+            results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ refused: 'permission_needed', permission: gate.permission, count: gate.count, how: gate.why }) });
+          } else {
+            const { rows, held } = fitToOpens(all, opensLeft(run.usage, counts.opensLastHour));
+            if (!rows.length) refuse(capFor('open_page', run.usage, counts) ?? 'No profile opens are left for now.');
+            else {
+              const jobId = typeof u.input.job_id === 'string' && u.input.job_id ? u.input.job_id : null;
+              const target = jobId ? { kind: 'job', job_id: jobId, stage_id: typeof u.input.stage_id === 'string' && u.input.stage_id ? u.input.stage_id : null } : { kind: 'pool' };
+              const label = jobId ? (names.jobs[jobId] ?? 'the job') : 'the talent pool';
+              if (gate.permission) run.permissions = spendPermission(run.permissions, gate.permission.id, Math.max(0, Math.min(rows.length, SAVE_PER_CALL) - Math.max(0, FREE_ADDS - run.usage.adds)));
+              const batch = rows.slice(0, SAVE_PER_CALL);
+              const later = rows.slice(SAVE_PER_CALL).map((r) => r.key);
+              browserCalls.push({ id: u.id, name: 'save_people', input: { rows: batch, target, label, later, limited: held.length } as unknown as Json });
+              counts.opensLastHour += batch.filter(needsBrowse).length;
+            }
+          }
+        }
         continue;
       }
       if (isBrowserTool(u.name)) {
@@ -1213,6 +1259,34 @@ async function handleStep(ctx: Ctx, body: Json) {
 }
 
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
+/**
+ * The list card's own Save (2026-12-18): it opens each new person's profile in the
+ * conversation's tab, so it takes its opens from the same limits as Gio; it answers how
+ * many it may open now and counts them on the conversation.
+ */
+async function handleSaveReserve(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  const want = typeof body.count === 'number' && Number.isInteger(body.count) ? Math.max(0, Math.min(body.count, 200)) : 0;
+  if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
+  const run = await claimRun(ctx, runId, ALL_STATUSES);
+  if (!run) {
+    await loadRun(ctx, runId);
+    throw new Refusal('Gio is working in this conversation. Wait for it, or press Stop, then save.', 409, 'BUSY');
+  }
+  const counts = await readCounts(ctx);
+  const left = opensLeft(run.usage, counts.opensLastHour);
+  const allowed = Math.min(want, left);
+  if (allowed) run.usage = { ...run.usage, opens: run.usage.opens + allowed };
+  await saveRun(run, true);
+  let reason: string | null = null;
+  if (allowed < want) {
+    reason = run.usage.opens >= OPENS_PER_THREAD
+      ? `This conversation has opened ${OPENS_PER_THREAD} profiles, its limit. Start a new conversation to save the rest in full.`
+      : `Your conversations opened ${OPENS_PER_HOUR} profiles in the last hour, the limit. Save the rest in a while.`;
+  }
+  return { allowed, reason };
+}
+
 async function handleNote(ctx: Ctx, body: Json) {
   const runId = typeof body.run_id === 'string' ? body.run_id : null;
   const text = typeof body.text === 'string' ? cutText(body.text.trim(), 300) : '';
@@ -1311,6 +1385,7 @@ serve(async (req) => {
       case 'message': return json(await handleMessage(ctx, body));
       case 'step': return json(await handleStep(ctx, body));
       case 'note': return json(await handleNote(ctx, body));
+      case 'save_reserve': return json(await handleSaveReserve(ctx, body));
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));
       case 'list': return json(await handleList(ctx));
