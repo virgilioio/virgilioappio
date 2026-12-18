@@ -8,14 +8,17 @@
 //
 // One request is one stretch of work (STEP_BUDGET_MS, ROUNDS_PER_STEP): the
 // server appends what came in, asks the model, runs the tools it called, and
-// hands back at a question for the recruiter (ask_user), at Gio's answer, or
-// when the stretch's budget is spent (then the panel calls again while
-// `continue` is true). The row keeps the transcript, the turns, the steps the
+// hands back at a question for the recruiter (ask_user), at a draft to send
+// (the card), at browser steps for the extension to run in Gio's working tab
+// (pending.kind browser; their results come back through step), at Gio's
+// answer, or when the stretch's budget is spent (then the panel calls again
+// while `continue` is true). The row keeps the transcript, the turns, the steps the
 // panel shows, the permissions a yes gave, usage.
 //
 //   start    { message, context, jobs? }      a new thread
 //   message  { run_id, text, context, jobs? } the next message in a thread
-//   step     { run_id, answer?: { id, yes, text? } }
+//   step     { run_id, answer?: { id, yes, text? }, browser_results?: [...] }
+//            the answer to a question or a send card; the results of browser steps the extension ran
 //   note     { run_id, text }                 what the recruiter did in the panel (a list saved), told on the next message
 //   stop     { run_id }
 //   get      { run_id }
@@ -37,9 +40,9 @@ import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
-  addUsage, agentSystemPrompt, answerResult, askFromInput, gateFor, listJobFrom, listRowsFrom, lookupErrorWords, overCap, picksFrom, placesFrom, repliedResult, reportFrom, runView, shouldContinue,
+  addUsage, agentSystemPrompt, alreadySent, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage,
-  type AgentContext, type AgentJob, type HeldResult, type ListData, type Names, type PageNow, type Pending, type Permission, type RunRow, type RunStatus, type Step, type Turn, type TurnJob, type Usage,
+  type AgentContext, type AgentJob, type BrowserCall, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -378,17 +381,51 @@ interface ToolOutcome {
   list?: ListData;
 }
 
+/** Gio's working tab as the last browser step left it (phase 2). */
+interface BrowserState {
+  url: string;
+  title: string;
+  kind: PageState['kind'];
+  /** On a profile: the person as Gio's reader structured them, with the address. */
+  person: LinkedinPerson | null;
+  in_gio: CandidateLite | null;
+  /** The last read's elements by ref, for the step words. */
+  elements: Record<number, string>;
+}
+
+function browserState(run: RunRecord): BrowserState | null {
+  const b = run.context.browser;
+  if (!b || typeof b !== 'object') return null;
+  const s = b as Partial<BrowserState>;
+  if (typeof s.url !== 'string') return null;
+  return {
+    url: s.url,
+    title: typeof s.title === 'string' ? s.title : '',
+    kind: (s.kind as PageState['kind']) ?? 'other',
+    person: s.person && typeof s.person === 'object' ? (s.person as LinkedinPerson) : null,
+    in_gio: s.in_gio && typeof s.in_gio === 'object' ? (s.in_gio as CandidateLite) : null,
+    elements: s.elements && typeof s.elements === 'object' ? (s.elements as Record<number, string>) : {},
+  };
+}
+
 function namesFor(run: RunRecord): Names {
   const person = (run.context.person as LinkedinPerson | null | undefined)?.name ?? null;
   const jobs: Record<string, string> = {};
   for (const j of (Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string }>) jobs[j.id] = j.title;
-  return { person, jobs };
+  const b = browserState(run);
+  return { person, jobs, opened: b?.person?.name ?? null, elements: b?.elements ?? {} };
 }
 
 /** The person on the page, as the panel read it, for an add. */
 function profilePerson(run: RunRecord): Json | null {
   const p = run.context.person as LinkedinPerson | null | undefined;
   return p && p.name ? (p as unknown as Json) : null;
+}
+
+/** The person on the profile Gio opened in its working tab. */
+function openedPerson(run: RunRecord): Json | null {
+  const b = browserState(run);
+  return b && b.kind === 'profile' && b.person && b.person.name ? (b.person as unknown as Json) : null;
 }
 
 /** Someone already in Gio, as chrome-extension-api's add takes a person (it matches them back to their record). */
@@ -447,8 +484,13 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
         candidate = r.ok ? liteCandidate(r.data.candidate as Json | undefined) : null;
         if (!candidate) return { data: { error: 'This candidate is not one you can open.' }, error: true };
       }
-      const person = input.who === 'profile' ? profilePerson(run) : candidatePerson(candidate);
-      if (!person) return { data: { error: 'There is no profile on the page to add; look the person up or search for them first.' }, error: true };
+      const person = input.who === 'profile' ? profilePerson(run) : input.who === 'opened' ? openedPerson(run) : candidatePerson(candidate);
+      if (!person) {
+        return {
+          data: { error: input.who === 'opened' ? 'Your working tab is not on a profile Gio has read; open the person\'s profile with open_page first.' : 'There is no profile on the page to add; look the person up or search for them first.' },
+          error: true,
+        };
+      }
       const target = input.target === 'job'
         ? { kind: 'job', job_id: input.job_id, stage_id: typeof input.stage_id === 'string' ? input.stage_id : null }
         : { kind: 'pool' };
@@ -459,6 +501,10 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       if (gate.permission) run.permissions = spendPermission(run.permissions, gate.permission.id);
       const c = liteCandidate(r.data.candidate as Json | undefined);
       if (input.who === 'profile' && c) run.context = { ...run.context, in_gio: c };
+      if (input.who === 'opened' && c) {
+        const b = browserState(run);
+        if (b) run.context = { ...run.context, browser: { ...b, in_gio: c } };
+      }
       return { data: { candidate_action: r.data.candidate_action, association: r.data.association ?? null, candidate: c }, error: false };
     }
     case 'find_people': {
@@ -584,10 +630,174 @@ function setReply(run: RunRecord, text: string) {
   run.report = text;
 }
 
-/** One stretch of work on a run; the run is saved as it goes and released at the end. */
-async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null } | null) {
-  const names = namesFor(run);
+// ---------- browser steps and outreach (phase 2) ----------
 
+/** The counts the caps read, once per stretch; a missing function reads as 0 (the migration not applied yet). */
+interface Counts {
+  opensLastHour: number;
+  connectsToday: number;
+  messagesToday: number;
+}
+
+async function countOf(fn: string, args: Json): Promise<number> {
+  const { data, error } = await admin.rpc(fn, args);
+  if (error) {
+    console.error(`[helper-agent] ${fn} failed:`, error.message);
+    return 0;
+  }
+  return typeof data === 'number' ? data : 0;
+}
+
+async function readCounts(ctx: Ctx): Promise<Counts> {
+  const [opensLastHour, connectsToday, messagesToday] = await Promise.all([
+    countOf('helper_opens_last_hour', { _user: ctx.caller.userId }),
+    countOf('helper_outreach_today', { _user: ctx.caller.userId, _action: 'connect' }),
+    countOf('helper_outreach_today', { _user: ctx.caller.userId, _action: 'message' }),
+  ]);
+  return { opensLastHour, connectsToday, messagesToday };
+}
+
+const sendActionOf = (name: string): SendAction => (name === 'send_message' ? 'message' : 'connect');
+
+/** The person a send goes to: the profile open in Gio's working tab. */
+function sendTarget(run: RunRecord): { person_name: string | null; linkedin_url: string | null; candidate_id: string | null } | null {
+  const b = browserState(run);
+  if (!b || b.kind !== 'profile') return null;
+  const url = normalizeLinkedinUrl(b.person?.linkedin_url ?? b.url) ?? b.url;
+  return { person_name: b.person?.name ?? null, linkedin_url: url, candidate_id: b.in_gio?.id ?? null };
+}
+
+/** A send step waits for the recruiter's word (the card), or goes straight to the browser with a batch permission. */
+function stageSend(run: RunRecord, call: BrowserCall, held: HeldResult[], permission: Permission | null): void {
+  const action = sendActionOf(call.name);
+  const target = sendTarget(run)!;
+  const text = sendTextFrom(action, call.input);
+  if (permission) {
+    run.permissions = spendPermission(run.permissions, permission.id);
+    pushStep(run, { id: call.id, kind: 'send', label: sendStepLabel(action, target.person_name), detail: 'Sending', state: 'running' });
+    run.pending = { kind: 'browser', calls: [{ id: call.id, name: call.name, input: { action, text, linkedin_url: target.linkedin_url } }], held };
+    run.status = 'running';
+    return;
+  }
+  pushStep(run, { id: call.id, kind: 'send', label: sendStepLabel(action, target.person_name), detail: 'Waiting for your word', state: 'waiting' });
+  const pending: PendingSend = { kind: 'send', id: call.id, action, person_name: target.person_name, linkedin_url: target.linkedin_url, candidate_id: target.candidate_id, text, held };
+  run.pending = pending;
+  run.status = 'waiting';
+}
+
+/** The recruiter pressed Send (with the text as they left it) or Skip on the card. */
+function answerSend(run: RunRecord, pending: PendingSend, answer: { yes: boolean; text: string | null }): void {
+  if (!answer.yes) {
+    setStep(run, pending.id, { state: 'answered', detail: 'Skipped' });
+    run.messages = [...run.messages, { role: 'user', content: [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ result: 'skipped', rule: 'The recruiter skipped this person. Do not write to them again in this conversation.' }) }] }];
+    run.pending = null;
+    run.status = 'running';
+    return;
+  }
+  const text = approvedText(pending.action, answer.text, pending.text);
+  setStep(run, pending.id, { state: 'running', detail: 'Sending' });
+  run.pending = {
+    kind: 'browser',
+    calls: [{ id: pending.id, name: pending.action === 'connect' ? 'send_connection' : 'send_message', input: { action: pending.action, text, linkedin_url: pending.linkedin_url, person_name: pending.person_name, candidate_id: pending.candidate_id } }],
+    held: pending.held,
+  };
+  run.status = 'running';
+}
+
+/** What went out is kept: the outreach row (the daily caps count it) and, for a Gio candidate, an Activity line. */
+async function recordOutreach(ctx: Ctx, run: RunRecord, call: BrowserCall, result: BrowserResult): Promise<void> {
+  const action = sendActionOf(call.name);
+  const sent = result.ok && (result.note ?? 'sent') === 'sent';
+  const text = typeof call.input.text === 'string' ? call.input.text : '';
+  const linkedinUrl = typeof call.input.linkedin_url === 'string' ? call.input.linkedin_url : null;
+  const personName = typeof call.input.person_name === 'string' ? call.input.person_name : browserState(run)?.person?.name ?? null;
+  const candidateId = typeof call.input.candidate_id === 'string' ? call.input.candidate_id : browserState(run)?.in_gio?.id ?? null;
+  if (!sent) return;
+  const sentList = (Array.isArray(run.context.sent) ? run.context.sent : []) as Json[];
+  run.context = { ...run.context, sent: [...sentList, { action, linkedin_url: linkedinUrl, person_name: personName, at: nowIso() }].slice(-200) };
+  run.usage = action === 'connect' ? { ...run.usage, connects: run.usage.connects + 1 } : { ...run.usage, messages: run.usage.messages + 1 };
+  const { error } = await admin.from('helper_outreach').insert({
+    tenant_id: run.tenant_id,
+    user_id: run.user_id,
+    run_id: run.id,
+    candidate_id: candidateId,
+    action,
+    person_name: personName,
+    linkedin_url: linkedinUrl,
+    text: text || '(empty)',
+    result: 'sent',
+  });
+  if (error) console.error('[helper-agent] outreach log failed:', error.message);
+  if (candidateId) {
+    const { error: actErr } = await admin.from('activities').insert({
+      activity_type: 'linkedin_outreach',
+      title: action === 'connect' ? 'LinkedIn connection request sent' : 'LinkedIn message sent',
+      description: text.slice(0, 1000),
+      entity_type: 'candidate',
+      entity_id: candidateId,
+      user_id: run.user_id,
+      organization_id: ctx.organizationId,
+      tenant_id: run.tenant_id,
+      metadata: { source: 'helper', action, linkedin_url: linkedinUrl, run_id: run.id, candidate_id: candidateId },
+    });
+    if (actErr) console.error('[helper-agent] outreach activity failed:', actErr.message);
+  }
+}
+
+/** The extension ran the pending browser steps: the page goes into the transcript and the working tab's state. */
+async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Promise<void> {
+  const pending = run.pending as { kind: 'browser'; calls: BrowserCall[]; held: HeldResult[] };
+  const results = browserResultsFrom(raw);
+  const blocks: HeldResult[] = [...pending.held];
+  for (const call of pending.calls) {
+    const result = resultFor(call, results);
+    if (isSendTool(call.name)) {
+      await recordOutreach(ctx, run, call, result);
+      const detail = sendStepDetail(sendActionOf(call.name), result);
+      setStep(run, call.id, { state: result.ok ? 'done' : 'failed', detail });
+      const content = result.ok
+        ? JSON.stringify({ result: result.note ?? 'sent', detail })
+        : JSON.stringify({ error: result.error ?? 'The send did not go through.', code: result.code ?? undefined });
+      blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(result.ok ? {} : { is_error: true }) });
+      continue;
+    }
+    let inGio: CandidateLite | null = null;
+    if (result.ok && result.page) {
+      const page = result.page;
+      const before = browserState(run);
+      const person = page.person ? shapePerson(page.person, (page.person as Json).linkedin_url as string | undefined ?? page.url) : null;
+      const pageUrl = page.kind === 'profile' ? (normalizeLinkedinUrl(page.url) ?? page.url) : page.url;
+      if (page.kind === 'profile') {
+        if (before && before.kind === 'profile' && before.in_gio && (normalizeLinkedinUrl(before.url) ?? before.url) === pageUrl) inGio = before.in_gio;
+        else {
+          const r = await callApi(ctx, 'lookup', { linkedin_url: pageUrl, name: person?.name ?? null, email: person?.email ?? null, company: person?.current_company ?? null });
+          if (r.ok && r.data.exists === true) inGio = liteCandidate(r.data.candidate as Json | undefined);
+        }
+        if (call.name === 'open_page') run.usage = { ...run.usage, opens: run.usage.opens + 1 };
+      }
+      const elements: Record<number, string> = {};
+      for (const e of page.elements) elements[e.ref] = e.label;
+      const state: BrowserState = {
+        url: page.url,
+        title: page.title,
+        kind: page.kind,
+        person: page.kind === 'profile' ? (person && person.name ? { ...person, linkedin_url: person.linkedin_url ?? pageUrl } : before && before.url === page.url ? before.person : null) : null,
+        in_gio: page.kind === 'profile' ? inGio : null,
+        elements,
+      };
+      run.context = { ...run.context, browser: state as unknown as Json };
+    }
+    setStep(run, call.id, { state: result.ok && !result.page?.checkpoint ? 'done' : 'failed', detail: browserStepDetail(result) });
+    const content = pageResultText(result, inGio ? { id: inGio.id, name: inGio.name, jobs: inGio.jobs } : null);
+    blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(result.ok ? {} : { is_error: true }) });
+  }
+  run.messages = [...run.messages, { role: 'user', content: blocks }];
+  run.pending = null;
+  run.status = 'running';
+}
+
+/** One stretch of work on a run; the run is saved as it goes and released at the end. */
+async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null } | null, browserResults: unknown = null) {
   if (run.pending && run.pending.kind === 'ask') {
     if (!answer) {
       await saveRun(run, true);
@@ -601,12 +811,30 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     run.pending = null;
     run.status = 'running';
     await saveRun(run);
-  } else if (run.pending) {
-    // Browser steps arrive later; until then nothing waits on the panel this way.
-    run.pending = null;
-    run.status = 'running';
+  } else if (run.pending && run.pending.kind === 'send') {
+    if (!answer) {
+      await saveRun(run, true);
+      return { run: viewOf(run), continue: false };
+    }
+    answerSend(run, run.pending, answer);
+    if (run.pending) {
+      // Send pressed: the extension does the sending next.
+      await saveRun(run, true);
+      return { run: viewOf(run), continue: false };
+    }
+    await saveRun(run);
+  } else if (run.pending && run.pending.kind === 'browser') {
+    if (!browserResults) {
+      // The panel asked again without results (a reopen): the steps are still its to run.
+      await saveRun(run, true);
+      return { run: viewOf(run), continue: false };
+    }
+    await applyBrowserResults(ctx, run, browserResults);
+    await saveRun(run);
   }
 
+  const names = namesFor(run);
+  const counts = await readCounts(ctx);
   const client = anthropic();
   const system = agentSystemPrompt(await buildContext(ctx, run));
   const started = Date.now();
@@ -662,10 +890,34 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
 
     const results: HeldResult[] = [];
     let ask: { id: string; input: Json } | null = null;
+    let send: BrowserCall | null = null;
+    const browserCalls: BrowserCall[] = [];
     for (const u of uses) {
       if (u.name === 'ask_user') {
         ask = ask ?? { id: u.id, input: u.input };
         if (ask.id !== u.id) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'One question at a time; ask this after the first is answered.' }), is_error: true });
+        continue;
+      }
+      if (isSendTool(u.name)) {
+        // A send waits for the recruiter (or a batch permission); one per round, and only to the profile open in the working tab.
+        const action = sendActionOf(u.name);
+        const target = sendTarget(run);
+        const cap = capFor(u.name, run.usage, counts);
+        const refuse = (why: string) => results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: why }), is_error: true });
+        if (send) refuse('One send at a time; call this again once the first is answered.');
+        else if (cap) refuse(cap);
+        else if (!target) refuse('Your working tab is not on a profile Gio has read. Open the person\'s profile with open_page first.');
+        else if (alreadySent(run.context.sent, target.linkedin_url, action)) refuse('You already wrote to this person this way in this conversation. Never twice.');
+        else if (!sendTextFrom(action, u.input)) refuse(action === 'connect' ? 'The note is empty.' : 'The message is empty.');
+        else send = { id: u.id, name: u.name, input: u.input };
+        continue;
+      }
+      if (isBrowserTool(u.name)) {
+        const cap = u.name === 'open_page' ? capFor('open_page', run.usage, counts) : null;
+        const url = u.name === 'open_page' ? openableUrl(u.input.url) : null;
+        if (cap) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: cap }), is_error: true });
+        else if (u.name === 'open_page' && !url) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'Gio opens only https addresses on linkedin.com (Recruiter included) and app.gogio.io.' }), is_error: true });
+        else browserCalls.push({ id: u.id, name: u.name, input: u.name === 'open_page' ? { url } : u.input });
         continue;
       }
       const step = pushStep(run, { kind: 'tool', label: stepLabel(u.name, u.input, names), detail: null, state: 'running' });
@@ -680,10 +932,30 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
       results.push({ type: 'tool_result', tool_use_id: u.id, content: toolResultText(outcome.data), ...(outcome.error ? { is_error: true } : {}) });
     }
     if (ask) {
+      // A question comes first: browser steps and sends asked in the same breath wait for the next round.
+      for (const c of [...browserCalls, ...(send ? [send] : [])]) {
+        results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
+      }
       const q = askFromInput(ask.input);
       pushStep(run, { id: ask.id, kind: 'ask', label: q.question, detail: q.detail, state: 'waiting' });
       run.pending = { kind: 'ask', id: ask.id, question: q.question, detail: q.detail, permission: q.permission, count: q.count, held: results };
       run.status = 'waiting';
+      break;
+    }
+    if (send) {
+      for (const c of browserCalls) {
+        results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: one thing at a time; the send goes first.' }), is_error: true });
+      }
+      stageSend(run, send, results, sendPermission(send.input, run.permissions));
+      if (run.status === 'running') counts[sendActionOf(send.name) === 'connect' ? 'connectsToday' : 'messagesToday'] += 1;
+      break;
+    }
+    if (browserCalls.length) {
+      // The extension runs these in the working tab and answers through `step`.
+      for (const c of browserCalls) pushStep(run, { id: c.id, kind: 'browser', label: stepLabel(c.name, c.input, names), detail: null, state: 'running' });
+      counts.opensLastHour += browserCalls.filter((c) => c.name === 'open_page').length;
+      run.pending = { kind: 'browser', calls: browserCalls, held: results };
+      run.status = 'running';
       break;
     }
     run.messages = [...run.messages, { role: 'user', content: results }];
@@ -752,10 +1024,14 @@ async function handleMessage(ctx: Ctx, body: Json) {
   }
   const at = nowIso();
   const head: unknown[] = [];
-  if (run.pending && run.pending.kind === 'ask') {
-    // The recruiter wrote instead of answering: the question closes without a yes.
-    setStep(run, run.pending.id, { state: 'answered', detail: `Replied: ${text.slice(0, 200)}` });
-    head.push(...run.pending.held, { type: 'tool_result', tool_use_id: run.pending.id, content: repliedResult(text) });
+  if (run.pending) {
+    // The recruiter wrote instead of answering or running the steps: everything waiting closes without a yes.
+    if (run.pending.kind === 'ask' || run.pending.kind === 'send') {
+      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'send' ? 'Skipped: you wrote instead' : `Replied: ${text.slice(0, 200)}` });
+    } else {
+      for (const c of run.pending.calls) setStep(run, c.id, { state: 'failed', detail: 'Not run: you wrote first' });
+    }
+    head.push(...closePendingBlocks(run.pending, text));
   }
   run.pending = null;
   await applyPage(ctx, run, (body.context ?? null) as Json | null);
@@ -783,11 +1059,17 @@ async function handleStep(ctx: Ctx, body: Json) {
     if (existing.status === 'running' || existing.status === 'waiting') throw new Refusal('Gio is still working on this conversation.', 409, 'BUSY');
     return { run: viewOf(existing), continue: false };
   }
-  if (answer && (!run.pending || run.pending.kind !== 'ask' || (typeof raw?.id === 'string' && raw.id !== run.pending.id))) {
+  const waitingOnAnswer = run.pending && (run.pending.kind === 'ask' || run.pending.kind === 'send');
+  if (answer && (!waitingOnAnswer || (typeof raw?.id === 'string' && raw.id !== (run.pending as { id: string }).id))) {
     await saveRun(run, true);
     throw new Refusal('That question is not waiting any more.', 409, 'NOT_WAITING');
   }
-  return await agentStep(ctx, run, answer);
+  const browserResults = Array.isArray(body.browser_results) ? body.browser_results : null;
+  if (browserResults && (!run.pending || run.pending.kind !== 'browser')) {
+    await saveRun(run, true);
+    throw new Refusal('No browser steps are waiting.', 409, 'NOT_WAITING');
+  }
+  return await agentStep(ctx, run, answer, browserResults);
 }
 
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */

@@ -36,6 +36,9 @@ import {
   type Names,
   type PendingAsk,
   type Permission, listJobFrom, placesFrom,
+  CONNECTS_PER_DAY, CONNECT_NOTE_MAX, MESSAGES_PER_DAY, OPENS_PER_HOUR, OPENS_PER_THREAD,
+  alreadySent, approvedText, browserResultsFrom, browserStepDetail, browserStepLabel, capFor, closePendingBlocks, isBrowserTool, isSendTool, openableUrl, pageKindOf, pageResultText, pendingView, resultFor, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom,
+  type BrowserResult, type Pending,
 } from '../../../supabase/functions/_shared/helperAgent'
 
 const job: AgentJob = {
@@ -66,7 +69,10 @@ describe('tools', () => {
       expect(schema.additionalProperties).toBe(false)
       expect([...schema.required].sort()).toEqual(Object.keys(schema.properties).sort())
     }
-    expect(AGENT_TOOLS.map((t) => t.name)).toEqual(['lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user'])
+    expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user',
+      'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
+    ])
   })
   it('never name the provider', () => {
     const text = JSON.stringify(AGENT_TOOLS).toLowerCase()
@@ -197,7 +203,12 @@ describe('prompt', () => {
   })
   it('carries the rules Allan set and the context', () => {
     const p = agentSystemPrompt(ctx)
-    expect(p).toContain('send messages, connection requests or InMails')
+    expect(p).toContain('Plan first, act on go')
+    expect(p).toContain('working tab of your own')
+    expect(p).toContain('Type only into search boxes')
+    expect(p).toContain('only send_connection and send_message')
+    expect(p).toContain('Never click Connect, Message, Send')
+    expect(p).toContain('never write to the same person twice')
     expect(p).toContain('before spending credits')
     expect(p).toContain('sixth person')
     expect(p).toContain('PAGE NOW')
@@ -327,9 +338,9 @@ describe('usage and output', () => {
       pending: { kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3, held: [{ type: 'tool_result', tool_use_id: 'x', content: 'secret' }] },
       report: null, error: null, usage: { ...EMPTY_USAGE, turns: 2, input: 1500, output: 300, adds: 1 }, created_at: 't0', finished_at: null,
     })
-    expect(view.pending).toEqual({ id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3 })
+    expect(view.pending).toEqual({ kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3 })
     expect(JSON.stringify(view)).not.toContain('secret')
-    expect(view.usage).toEqual({ turns: 2, tokens: 1800, adds: 1, lookups: 0 })
+    expect(view.usage).toEqual({ turns: 2, tokens: 1800, adds: 1, lookups: 0, opens: 0, connects: 0, messages: 0 })
     expect(view.title).toBe('Find designers')
     expect(view.turns).toHaveLength(2)
     expect(view.report).toBe('Here are five.')
@@ -338,5 +349,165 @@ describe('usage and output', () => {
     expect(shouldContinue('running', null)).toBe(true)
     expect(shouldContinue('waiting', view.pending as never)).toBe(false)
     expect(shouldContinue('done', null)).toBe(false)
+  })
+})
+
+describe('browser tools (phase 2)', () => {
+  const names: Names = { person: 'Priya Raman', jobs: { 'job-1': 'Head of Design' }, opened: 'Diego Luna', elements: { 12: 'Show all 24 experiences', 31: 'Next' } }
+
+  it('opens only https addresses on linkedin.com (Recruiter included) and app.gogio.io', () => {
+    expect(openableUrl('https://www.linkedin.com/in/priya-raman/#about')).toBe('https://www.linkedin.com/in/priya-raman/')
+    expect(openableUrl('https://www.linkedin.com/talent/search?x=1')).toBe('https://www.linkedin.com/talent/search?x=1')
+    expect(openableUrl('https://app.gogio.io/jobs/abc')).toBe('https://app.gogio.io/jobs/abc')
+    expect(openableUrl('http://www.linkedin.com/in/x')).toBeNull()
+    expect(openableUrl('https://evil.com/linkedin.com')).toBeNull()
+    expect(openableUrl('https://apollo.io/people')).toBeNull()
+    expect(openableUrl(42)).toBeNull()
+  })
+  it('knows a page by its address', () => {
+    expect(pageKindOf('https://www.linkedin.com/in/priya/')).toBe('profile')
+    expect(pageKindOf('https://www.linkedin.com/search/results/people/?keywords=x')).toBe('search')
+    expect(pageKindOf('https://www.linkedin.com/talent/profile/123')).toBe('recruiter')
+    expect(pageKindOf('https://www.linkedin.com/feed/')).toBe('linkedin')
+    expect(pageKindOf('https://app.gogio.io/')).toBe('gio')
+    expect(pageKindOf('nope')).toBe('other')
+    expect(isBrowserTool('click')).toBe(true)
+    expect(isBrowserTool('send_message')).toBe(false)
+    expect(isSendTool('send_connection')).toBe(true)
+  })
+  it('keeps the caps on opens and sends, in words that say what to do', () => {
+    const usage = { ...EMPTY_USAGE, opens: OPENS_PER_THREAD }
+    expect(capFor('open_page', usage, { opensLastHour: 0, connectsToday: 0, messagesToday: 0 })).toContain(`${OPENS_PER_THREAD} profiles`)
+    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: OPENS_PER_HOUR, connectsToday: 0, messagesToday: 0 })).toContain('last hour')
+    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: 3, connectsToday: 99, messagesToday: 99 })).toBeNull()
+    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, connectsToday: CONNECTS_PER_DAY, messagesToday: 0 })).toContain('tomorrow')
+    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, connectsToday: CONNECTS_PER_DAY - 1, messagesToday: 0 })).toBeNull()
+    expect(capFor('send_message', EMPTY_USAGE, { opensLastHour: 0, connectsToday: 0, messagesToday: MESSAGES_PER_DAY })).toContain('messages')
+    expect(capFor('read_page', usage, { opensLastHour: 999, connectsToday: 999, messagesToday: 999 })).toBeNull()
+  })
+  it('labels browser steps and sums them up', () => {
+    expect(browserStepLabel('open_page', { url: 'https://www.linkedin.com/in/diego/' }, names)).toBe('Opening a LinkedIn profile')
+    expect(browserStepLabel('open_page', { url: 'https://www.linkedin.com/search/results/people/' }, names)).toBe('Opening a LinkedIn search')
+    expect(browserStepLabel('open_page', { url: 'https://www.linkedin.com/talent/x' }, names)).toBe('Opening LinkedIn Recruiter')
+    expect(browserStepLabel('open_page', { url: 'https://app.gogio.io/jobs' }, names)).toBe('Opening Gio')
+    expect(browserStepLabel('click', { ref: 12 }, names)).toBe('Clicking "Show all 24 experiences"')
+    expect(browserStepLabel('click', { ref: 99 }, names)).toBe('Clicking')
+    expect(browserStepLabel('type_text', { ref: 2, text: 'android engineer mexico', submit: true }, names)).toBe('Typing "android engineer mexico"')
+    expect(browserStepLabel('scroll', { direction: 'end' }, names)).toBe('Scrolling to the end')
+    expect(stepLabel('scroll', { direction: 'down' }, names)).toBe('Scrolling down')
+    expect(stepLabel('send_connection', { note: 'x' }, names)).toBe('Connection request to Diego Luna')
+    expect(stepLabel('send_message', { text: 'x' }, { ...names, opened: null })).toBe('Message to this person')
+    const profile: BrowserResult = { id: 'b1', ok: true, page: { url: 'https://www.linkedin.com/in/diego/', title: 'Diego Luna | LinkedIn', kind: 'profile', text: '', elements: [], checkpoint: false, person: { name: 'Diego Luna', current_title: 'Head of Design', current_company: 'Acme' } }, error: null, code: null, note: null }
+    expect(browserStepDetail(profile)).toBe('Diego Luna · Head of Design at Acme')
+    expect(browserStepDetail({ ...profile, page: { ...profile.page!, kind: 'search', person: null, title: 'Search | LinkedIn' } })).toBe('Search')
+    expect(browserStepDetail({ id: 'b2', ok: false, page: null, error: 'x', code: 'CHECKPOINT', note: null })).toBe('LinkedIn asked for a check')
+    expect(browserStepDetail({ id: 'b3', ok: false, page: null, error: 'The tab is gone.', code: null, note: null })).toBe('The tab is gone.')
+    expect(sendStepLabel('connect', 'Diego Luna')).toBe('Connection request to Diego Luna')
+    expect(sendStepDetail('connect', { id: 's', ok: true, page: null, error: null, code: null, note: 'sent' })).toBe('Request sent')
+    expect(sendStepDetail('message', { id: 's', ok: true, page: null, error: null, code: null, note: 'no_button' })).toBe('No Message button on this profile')
+    expect(sendStepDetail('connect', { id: 's', ok: true, page: null, error: null, code: null, note: 'pending' })).toBe('A request was already pending')
+    expect(sendStepDetail('connect', { id: 's', ok: false, page: null, error: 'Lost the tab', code: null, note: null })).toBe('Lost the tab')
+  })
+  it('reads the extension\'s answers, checked, and answers every call', () => {
+    const results = browserResultsFrom([
+      { id: 'b1', ok: true, page: { url: 'https://www.linkedin.com/in/diego/', title: 'Diego', kind: 'profile', text: 'hello', elements: [{ ref: 1, role: 'button', label: '  Connect  ', write: true }, { ref: 'x' }, { ref: 2, role: 'link', label: 'About', href: '/about' }], person: { name: 'Diego Luna' } } },
+      { id: 'b2', ok: false, error: 'Nope', code: 'TAB_GONE' },
+      { nope: true },
+      'junk',
+    ])
+    expect(results).toHaveLength(2)
+    expect(results[0].page?.elements).toEqual([
+      { ref: 1, role: 'button', label: 'Connect', href: null, write: true },
+      { ref: 2, role: 'link', label: 'About', href: '/about', write: false },
+    ])
+    expect(results[0].page?.kind).toBe('profile')
+    expect(results[1]).toMatchObject({ ok: false, error: 'Nope', code: 'TAB_GONE', page: null })
+    expect(browserResultsFrom('x')).toEqual([])
+    const missing = resultFor({ id: 'b9', name: 'click', input: {} }, results)
+    expect(missing.ok).toBe(false)
+    expect(missing.code).toBe('NO_ANSWER')
+    expect(resultFor({ id: 'b1', name: 'open_page', input: {} }, results).id).toBe('b1')
+  })
+  it('hands the model the page as text with numbered elements, and the person on a profile', () => {
+    const result: BrowserResult = {
+      id: 'b1', ok: true, error: null, code: null, note: null,
+      page: {
+        url: 'https://www.linkedin.com/in/diego/', title: 'Diego Luna | LinkedIn', kind: 'profile', checkpoint: false,
+        text: 'Diego Luna\nHead of Design at Acme\nMexico City',
+        elements: [{ ref: 1, role: 'button', label: 'Connect', href: null, write: true }, { ref: 2, role: 'button', label: 'Show all 24 experiences', href: null, write: false }],
+        person: { name: 'Diego Luna', headline: 'Head of Design', current_title: 'Head of Design', current_company: 'Acme', location_city: 'Mexico City', location_state: null, location_country: 'Mexico', about: null, experience: [], education: [], skills: [], languages: [], open_to_work: false },
+      },
+    }
+    const text = pageResultText(result, { id: 'c1', name: 'Diego Luna', jobs: [{ job_title: 'Head of Design', stage_name: 'Screening', status: 'active' }] })
+    expect(text).toContain('PAGE: https://www.linkedin.com/in/diego/')
+    expect(text).toContain('KIND: profile')
+    expect(text).toContain('IN GIO: yes, candidate id c1 (Diego Luna); in: Head of Design (Screening) active')
+    expect(text).toContain('Name: Diego Luna')
+    expect(text).toContain('[1] button "Connect" (writes to someone: not clickable; use the send tools)')
+    expect(text).toContain('[2] button "Show all 24 experiences"')
+    expect(pageResultText({ ...result, page: { ...result.page!, kind: 'search', person: null } }, null)).not.toContain('IN GIO')
+    expect(pageResultText({ ...result, page: { ...result.page!, person: null } }, null)).toContain('IN GIO: not found')
+    const cut = pageResultText({ ...result, page: { ...result.page!, text: 'x'.repeat(30_000) } }, null, 12_000)
+    expect(cut.length).toBeLessThan(13_000)
+    expect(cut).toContain('[cut]')
+    expect(cut).toContain('[2] button')
+    expect(JSON.parse(pageResultText({ id: 'b', ok: false, page: null, error: 'LinkedIn asked for a check.', code: 'CHECKPOINT', note: null }, null))).toMatchObject({ error: 'LinkedIn asked for a check.' })
+    expect(JSON.parse(pageResultText({ id: 'b', ok: false, page: null, error: 'Gone', code: 'TAB_GONE', note: null }, null))).toEqual({ error: 'Gone', code: 'TAB_GONE' })
+    expect(JSON.parse(pageResultText({ id: 'b', ok: true, page: null, error: null, code: null, note: 'Scrolled' }, null))).toEqual({ ok: true, note: 'Scrolled' })
+  })
+  it('closes whatever waits when the recruiter writes instead', () => {
+    const held = [{ type: 'tool_result' as const, tool_use_id: 'h1', content: 'kept' }]
+    const browser: Pending = { kind: 'browser', calls: [{ id: 'b1', name: 'click', input: { ref: 1 } }, { id: 'b2', name: 'scroll', input: {} }], held }
+    const blocks = closePendingBlocks(browser, 'wait, stop')
+    expect(blocks.map((b) => b.tool_use_id)).toEqual(['h1', 'b1', 'b2'])
+    expect(blocks[1].is_error).toBe(true)
+    expect(blocks[1].content).toContain('Cancelled')
+    const send: Pending = { kind: 'send', id: 's1', action: 'connect', person_name: 'Diego', linkedin_url: 'https://www.linkedin.com/in/diego/', candidate_id: null, text: 'Hi', held }
+    const sb = closePendingBlocks(send, 'no, not him')
+    expect(sb.map((b) => b.tool_use_id)).toEqual(['h1', 's1'])
+    expect(JSON.parse(sb[1].content)).toMatchObject({ answer: 'skipped', note: 'no, not him' })
+    const ask: Pending = { kind: 'ask', id: 'a1', question: 'Go?', detail: null, permission: 'none', count: null, held }
+    expect(JSON.parse(closePendingBlocks(ask, 'hm')[1].content)).toMatchObject({ answer: 'replied' })
+  })
+  it('shows the panel what waits: browser steps without held results, a draft with its limit', () => {
+    const held = [{ type: 'tool_result' as const, tool_use_id: 'h1', content: 'secret' }]
+    const b = pendingView({ kind: 'browser', calls: [{ id: 'b1', name: 'open_page', input: { url: 'https://www.linkedin.com/in/x/' } }], held })
+    expect(b).toEqual({ kind: 'browser', calls: [{ id: 'b1', name: 'open_page', input: { url: 'https://www.linkedin.com/in/x/' } }] })
+    expect(JSON.stringify(b)).not.toContain('secret')
+    const s = pendingView({ kind: 'send', id: 's1', action: 'connect', person_name: 'Diego Luna', linkedin_url: 'u', candidate_id: 'c1', text: 'Hi Diego', held })
+    expect(s).toEqual({ kind: 'send', id: 's1', action: 'connect', person_name: 'Diego Luna', linkedin_url: 'u', text: 'Hi Diego', max: CONNECT_NOTE_MAX })
+    expect(JSON.stringify(s)).not.toContain('secret')
+    expect(pendingView(null)).toBeNull()
+    expect(shouldContinue('running', { kind: 'browser', calls: [], held: [] })).toBe(false)
+  })
+})
+
+describe('outreach (phase 2b)', () => {
+  it('a send needs the card unless a live send permission covers it', () => {
+    const perms: Permission[] = [{ id: 'p-send', kind: 'send', count: 5, left: 2, at: 'now' }, { id: 'p-add', kind: 'add', count: 5, left: 5, at: 'now' }, { id: 'p-used', kind: 'send', count: 1, left: 0, at: 'now' }]
+    expect(sendPermission({ permission_id: 'p-send' }, perms)?.id).toBe('p-send')
+    expect(sendPermission({ permission_id: 'p-add' }, perms)).toBeNull()
+    expect(sendPermission({ permission_id: 'p-used' }, perms)).toBeNull()
+    expect(sendPermission({}, perms)).toBeNull()
+    expect(askFromInput({ question: 'Send the other 7?', detail: null, permission: 'send', count: 7 })).toMatchObject({ permission: 'send', count: 7 })
+    const ask: PendingAsk = { kind: 'ask', id: 'a', question: 'Send the other 7?', detail: null, permission: 'send', count: 7, held: [] }
+    expect(answerResult(ask, { yes: true, text: null }, 'perm_9', 'now').permission).toMatchObject({ kind: 'send', count: 7, left: 7 })
+  })
+  it('keeps the text inside LinkedIn\'s limits and takes the recruiter\'s edit over the draft', () => {
+    expect(sendTextFrom('connect', { note: '  Hi Diego, ' + 'x'.repeat(300) })).toHaveLength(CONNECT_NOTE_MAX)
+    expect(sendTextFrom('connect', { note: '   ' })).toBe('')
+    expect(sendTextFrom('message', { text: 'Hello\r\nthere' })).toBe('Hello\nthere')
+    expect(sendTextFrom('message', { note: 'wrong field' })).toBe('')
+    expect(approvedText('connect', '  Edited note ', 'Draft')).toBe('Edited note')
+    expect(approvedText('connect', '', 'Draft')).toBe('Draft')
+    expect(approvedText('connect', null, 'y'.repeat(250))).toHaveLength(CONNECT_NOTE_MAX)
+  })
+  it('never writes to the same person twice in a conversation', () => {
+    const sent = [{ action: 'connect', linkedin_url: 'https://www.linkedin.com/in/diego/' }]
+    expect(alreadySent(sent, 'https://www.linkedin.com/in/diego/', 'connect')).toBe(true)
+    expect(alreadySent(sent, 'https://www.linkedin.com/in/diego/', 'message')).toBe(false)
+    expect(alreadySent(sent, 'https://www.linkedin.com/in/ana/', 'connect')).toBe(false)
+    expect(alreadySent(undefined, 'https://www.linkedin.com/in/diego/', 'connect')).toBe(false)
+    expect(alreadySent(sent, null, 'connect')).toBe(false)
   })
 })

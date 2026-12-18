@@ -45,9 +45,24 @@ export const LEASE_MS = 240_000
 /** Rows a list card carries. */
 export const LIST_ROWS_MAX = 10
 export const PICKS_MAX = 10
+/** Profiles Gio may open in the working tab in one thread (phase 2, browser tools). */
+export const OPENS_PER_THREAD = 25
+/** Profiles one person's threads may open in an hour, counted across threads. */
+export const OPENS_PER_HOUR = 60
+/** The most a page read hands the model. */
+export const PAGE_RESULT_MAX = 12_000
+/** Elements a page read lists for the model. */
+export const PAGE_ELEMENTS_MAX = 120
+/** Connection requests one person may send in a day (phase 2b, outreach). */
+export const CONNECTS_PER_DAY = 20
+/** Messages (and InMails) one person may send in a day. */
+export const MESSAGES_PER_DAY = 25
+/** A connection note's length on LinkedIn. */
+export const CONNECT_NOTE_MAX = 200
+export const MESSAGE_MAX = 1900
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
-export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list'
+export type StepKind = 'tool' | 'note' | 'ask' | 'report' | 'list' | 'browser' | 'send'
 export type StepState = 'running' | 'done' | 'failed' | 'waiting' | 'answered'
 
 export interface ListRow {
@@ -112,7 +127,7 @@ export interface Turn {
   reply: string | null
 }
 
-export type PermissionKind = 'add' | 'credits'
+export type PermissionKind = 'add' | 'credits' | 'send'
 
 export interface Permission {
   id: string
@@ -141,14 +156,221 @@ export interface PendingAsk {
   held: HeldResult[]
 }
 
-/** Browser steps (later): steps the extension runs in the tab. */
+/** One browser tool call the extension runs in Gio's working tab. */
+export interface BrowserCall {
+  id: string
+  name: string
+  input: Record<string, unknown>
+}
+
+/** Browser steps the extension runs in the working tab; their results come back through `step`. */
 export interface PendingBrowser {
   kind: 'browser'
-  calls: Array<{ id: string; name: string; input: Record<string, unknown> }>
+  calls: BrowserCall[]
   held: HeldResult[]
 }
 
-export type Pending = PendingAsk | PendingBrowser
+export type SendAction = 'connect' | 'message'
+
+/** A connection request or message waiting for the recruiter's word (the card with the draft). */
+export interface PendingSend {
+  kind: 'send'
+  /** The send tool call's id: the result goes back under it. */
+  id: string
+  action: SendAction
+  person_name: string | null
+  linkedin_url: string | null
+  candidate_id: string | null
+  text: string
+  held: HeldResult[]
+}
+
+export type Pending = PendingAsk | PendingBrowser | PendingSend
+
+/** The browser tools: run by the extension, never on the server. */
+export const BROWSER_TOOLS = ['open_page', 'read_page', 'click', 'type_text', 'scroll'] as const
+export type BrowserToolName = (typeof BROWSER_TOOLS)[number]
+export const SEND_TOOLS = ['send_connection', 'send_message'] as const
+
+export function isBrowserTool(name: string): name is BrowserToolName {
+  return (BROWSER_TOOLS as readonly string[]).includes(name)
+}
+export function isSendTool(name: string): boolean {
+  return (SEND_TOOLS as readonly string[]).includes(name)
+}
+
+export type PageKind = 'profile' | 'search' | 'recruiter' | 'gio' | 'linkedin' | 'other'
+
+/** One thing on the page the model may click or type into. */
+export interface PageElement {
+  ref: number
+  role: string
+  label: string
+  href: string | null
+  /** A control that writes to someone (Connect, Message, Send...): never clicked, only through the send tools. */
+  write: boolean
+}
+
+/** What the extension reads off the working tab after a browser step. */
+export interface PageState {
+  url: string
+  title: string
+  kind: PageKind
+  text: string
+  elements: PageElement[]
+  /** LinkedIn put a security check or sign-in in the way. */
+  checkpoint: boolean
+  /** On a profile: the person as Gio's reader structured them. */
+  person: Record<string, unknown> | null
+}
+
+/** What the extension answers for one browser call. */
+export interface BrowserResult {
+  id: string
+  ok: boolean
+  page: PageState | null
+  error: string | null
+  code: string | null
+  /** For a click: the label of what was clicked. For a send: what happened (sent, pending, no_button...). */
+  note: string | null
+}
+
+const PAGE_KINDS: PageKind[] = ['profile', 'search', 'recruiter', 'gio', 'linkedin', 'other']
+
+/** `https://www.linkedin.com/...` (Recruiter under /talent included) or `https://app.gogio.io/...`, else null. */
+export function openableUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  let u: URL
+  try {
+    u = new URL(raw.trim())
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:') return null
+  const host = u.hostname.toLowerCase()
+  if (host === 'linkedin.com' || host === 'www.linkedin.com' || host.endsWith('.linkedin.com') || host === 'app.gogio.io') {
+    u.hash = ''
+    return u.toString()
+  }
+  return null
+}
+
+/** What kind of page an address is, from the address alone. */
+export function pageKindOf(url: string): PageKind {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return 'other'
+  }
+  const host = u.hostname.toLowerCase()
+  if (host === 'app.gogio.io') return 'gio'
+  if (host === 'linkedin.com' || host.endsWith('linkedin.com')) {
+    if (/^\/in\/[^/]+/.test(u.pathname)) return 'profile'
+    if (/^\/(talent|recruiter)\//.test(u.pathname)) return 'recruiter'
+    if (/^\/search\//.test(u.pathname)) return 'search'
+    return 'linkedin'
+  }
+  return 'other'
+}
+
+function pageStateFrom(v: unknown): PageState | null {
+  if (!v || typeof v !== 'object') return null
+  const p = v as Record<string, unknown>
+  const url = typeof p.url === 'string' ? p.url.slice(0, 600) : ''
+  if (!url) return null
+  const kindRaw = typeof p.kind === 'string' ? (p.kind as PageKind) : pageKindOf(url)
+  const elements: PageElement[] = []
+  for (const e of Array.isArray(p.elements) ? (p.elements as Array<Record<string, unknown>>) : []) {
+    if (typeof e.ref !== 'number') continue
+    elements.push({
+      ref: e.ref,
+      role: typeof e.role === 'string' ? e.role.slice(0, 20) : 'element',
+      label: typeof e.label === 'string' ? e.label.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+      href: typeof e.href === 'string' ? e.href.slice(0, 300) : null,
+      write: e.write === true,
+    })
+    if (elements.length >= PAGE_ELEMENTS_MAX) break
+  }
+  return {
+    url,
+    title: typeof p.title === 'string' ? p.title.slice(0, 200) : '',
+    kind: PAGE_KINDS.includes(kindRaw) ? kindRaw : pageKindOf(url),
+    text: typeof p.text === 'string' ? p.text : '',
+    elements,
+    checkpoint: p.checkpoint === true,
+    person: p.person && typeof p.person === 'object' ? (p.person as Record<string, unknown>) : null,
+  }
+}
+
+/** The extension's answers as the panel sends them, checked. */
+export function browserResultsFrom(raw: unknown): BrowserResult[] {
+  if (!Array.isArray(raw)) return []
+  const out: BrowserResult[] = []
+  for (const r of raw as Array<Record<string, unknown>>) {
+    if (!r || typeof r.id !== 'string') continue
+    out.push({
+      id: r.id,
+      ok: r.ok === true,
+      page: pageStateFrom(r.page),
+      error: typeof r.error === 'string' ? r.error.slice(0, 300) : null,
+      code: typeof r.code === 'string' ? r.code.slice(0, 40) : null,
+      note: typeof r.note === 'string' ? r.note.slice(0, 200) : null,
+    })
+  }
+  return out
+}
+
+/** Every call gets an answer: one the extension never answered reads as failed. */
+export function resultFor(call: BrowserCall, results: BrowserResult[]): BrowserResult {
+  return results.find((r) => r.id === call.id) ?? { id: call.id, ok: false, page: null, error: 'The browser did not answer this step.', code: 'NO_ANSWER', note: null }
+}
+
+/** What the model reads after a browser step: the page as text with its numbered elements. */
+export function pageResultText(result: BrowserResult, inGio: { id: string; name: string | null; jobs: Array<{ job_title: string; stage_name: string | null; status: string | null }> } | null | undefined, max = PAGE_RESULT_MAX): string {
+  if (!result.ok) {
+    const err = result.error ?? 'This step did not go through.'
+    if (result.code === 'CHECKPOINT') {
+      return JSON.stringify({ error: err, rule: 'Stop browsing now. Tell the recruiter to finish the check in the tab and then say continue.' })
+    }
+    return JSON.stringify({ error: err, code: result.code ?? undefined })
+  }
+  const page = result.page
+  if (!page) return JSON.stringify({ ok: true, note: result.note ?? 'Done.' })
+  const lines: string[] = []
+  lines.push(`PAGE: ${page.url}`)
+  if (page.title) lines.push(`TITLE: ${page.title}`)
+  lines.push(`KIND: ${page.kind}`)
+  if (result.note) lines.push(`NOTE: ${result.note}`)
+  if (page.checkpoint) lines.push('CHECKPOINT: LinkedIn put a security check in the way. Stop browsing and tell the recruiter.')
+  if (page.kind === 'profile') {
+    if (inGio) {
+      const jobs = inGio.jobs.map((j) => `${j.job_title}${j.stage_name ? ` (${j.stage_name})` : ''}${j.status ? ` ${j.status}` : ''}`)
+      lines.push(`IN GIO: yes, candidate id ${inGio.id}${inGio.name ? ` (${inGio.name})` : ''}${jobs.length ? `; in: ${jobs.join('; ')}` : '; talent pool only'}`)
+    } else lines.push('IN GIO: not found')
+    if (page.person) lines.push(...personBlock(page.person as unknown as AskPerson))
+  }
+  const budget = max - lines.join('\n').length - 400
+  const elementLines = page.elements.map((e) => `[${e.ref}] ${e.role} "${e.label}"${e.write ? ' (writes to someone: not clickable; use the send tools)' : ''}`)
+  const elementsText = elementLines.join('\n')
+  const textRoom = Math.max(1500, budget - elementsText.length)
+  const text = page.text.length > textRoom ? page.text.slice(0, textRoom) + '\n... [cut]' : page.text
+  if (text.trim()) lines.push('', 'TEXT', text)
+  if (elementLines.length) lines.push('', `ELEMENTS (${elementLines.length}; click or type_text by ref)`, elementsText)
+  return lines.join('\n')
+}
+
+/** When the recruiter writes while something waits: every open tool call gets an answer, without a yes. */
+export function closePendingBlocks(pending: Pending, text: string): HeldResult[] {
+  if (pending.kind === 'ask') return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: repliedResult(text) }]
+  if (pending.kind === 'send') {
+    return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: text.trim().slice(0, 1000), rule: 'The recruiter wrote instead of sending. Nothing was sent; follow what they wrote.' }) }]
+  }
+  return [
+    ...pending.held,
+    ...pending.calls.map((c): HeldResult => ({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Cancelled: the recruiter wrote a message before this browser step ran.' }), is_error: true })),
+  ]
+}
 
 export interface Usage {
   turns: number
@@ -161,9 +383,15 @@ export interface Usage {
   adds: number
   /** Contact detail lookups in this thread. */
   lookups: number
+  /** Profiles opened in the working tab in this thread. */
+  opens: number
+  /** Connection requests sent in this thread. */
+  connects: number
+  /** Messages sent in this thread. */
+  messages: number
 }
 
-export const EMPTY_USAGE: Usage = { turns: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, adds: 0, lookups: 0 }
+export const EMPTY_USAGE: Usage = { turns: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, adds: 0, lookups: 0, opens: 0, connects: 0, messages: 0 }
 
 export interface ModelUsage {
   input_tokens?: number | null
@@ -246,9 +474,9 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'add_to_gio',
-    'Put a person in the talent pool (target "pool") or in a job (target "job" with job_id and, optionally, stage_id; without a stage they enter the job\'s entry stage). who="profile" adds the person on the LinkedIn page in front of the recruiter; who="candidate" works on someone already in Gio by candidate_id. Gio Fit is queued when the job scores. After five people in one conversation this needs a permission_id from ask_user (permission "add").',
+    'Put a person in the talent pool (target "pool") or in a job (target "job" with job_id and, optionally, stage_id; without a stage they enter the job\'s entry stage). who="profile" adds the person on the LinkedIn page in front of the recruiter; who="opened" adds the person on the profile you opened in your working tab (after open_page read it); who="candidate" works on someone already in Gio by candidate_id. Gio Fit is queued when the job scores. After five people in one conversation this needs a permission_id from ask_user (permission "add").',
     {
-      who: { type: 'string', enum: ['profile', 'candidate'] },
+      who: { type: 'string', enum: ['profile', 'opened', 'candidate'] },
       candidate_id: SN,
       target: { type: 'string', enum: ['pool', 'job'] },
       job_id: SN,
@@ -281,14 +509,58 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'ask_user',
-    'Ask the recruiter a yes/no question and wait. Use it before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), or a choice only they can make (permission "none"). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool.',
+    'Ask the recruiter a yes/no question and wait. Use it before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), sending a batch of connection requests or messages without a card each (permission "send", count = how many; only when the recruiter asked for that), or a choice only they can make (permission "none"). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool.',
     {
       question: S,
       detail: SN,
-      permission: { type: 'string', enum: ['add', 'credits', 'none'] },
+      permission: { type: 'string', enum: ['add', 'credits', 'send', 'none'] },
       count: { type: ['integer', 'null'] },
     },
     ['question', 'detail', 'permission', 'count'],
+  ),
+  // ---- browser tools: run by the extension in Gio's own working tab ----
+  tool(
+    'open_page',
+    'Open an address in your working tab (a LinkedIn tab of your own, never the recruiter\'s) and read the page: LinkedIn profiles, people searches, company pages, LinkedIn Recruiter (/talent/) and Gio ATS (app.gogio.io) only. Answers with the page: address, kind, on a profile the person as Gio read them and whether they are in Gio, the visible text, and the numbered elements you can click or type into. Each profile open counts toward the conversation\'s limit; the extension keeps a human pace.',
+    { url: S },
+    ['url'],
+  ),
+  tool(
+    'read_page',
+    'Read the working tab again as it is now (after the page changed on its own, or to see more after a scroll). Same answer as open_page.',
+    {},
+    [],
+  ),
+  tool(
+    'click',
+    'Click element [ref] from the last page read in the working tab, then read the page. Buttons that write to someone (Connect, Message, Send, Follow, Like, Comment...) are refused: use send_connection or send_message instead.',
+    { ref: { type: 'integer' } },
+    ['ref'],
+  ),
+  tool(
+    'type_text',
+    'Type into a search box [ref] of the last page read (LinkedIn\'s search, Recruiter\'s search, a filter\'s search field), replacing what is there; submit=true presses Enter. Only search boxes: any other field is refused. Then reads the page.',
+    { ref: { type: 'integer' }, text: S, submit: { type: 'boolean' } },
+    ['ref', 'text', 'submit'],
+  ),
+  tool(
+    'scroll',
+    'Scroll the working tab: "down" or "up" one screen, "end" to the bottom (more results load), "top". Then reads the page.',
+    { direction: { type: 'string', enum: ['down', 'up', 'end', 'top'] } },
+    ['direction'],
+  ),
+  // ---- outreach: a card for the recruiter, then the extension sends ----
+  tool(
+    'send_connection',
+    'Send a LinkedIn connection request, with a note, to the person whose profile is open in your working tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). The note is at most 200 characters, in the recruiter\'s voice, specific to the person and the job, no placeholders. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, skipped).',
+    { note: S, permission_id: SN },
+    ['note', 'permission_id'],
+  ),
+  tool(
+    'send_message',
+    'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your working tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, in the recruiter\'s voice, no placeholders. Once per person per conversation.',
+    { text: S, permission_id: SN },
+    ['text', 'permission_id'],
   ),
 ]
 
@@ -375,7 +647,9 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
-    '- You cannot open LinkedIn pages, send messages, connection requests or InMails, or write to anyone. If asked, do what you can in Gio and say what is left. You may draft a message as text when asked.',
+    '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
+    '- The browser: you have a working tab of your own (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS. The recruiter\'s own tab is PAGE NOW; your tab is what the last page read shows. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes. Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
+    '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft in the recruiter\'s voice, short and specific to the person and the job, never with placeholders; a connection note is at most 200 characters. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
     '- Work with what the recruiter can see in Gio: a job or person a tool refuses is off limits; say so briefly.',
     '- Stop when the request is met, when nothing more can be done, or when the recruiter says no. A "no" ends that part; do not ask again.',
@@ -432,6 +706,41 @@ export function gateFor(name: string, input: Record<string, unknown>, state: Gat
   return { ok: true, permission: null }
 }
 
+/** A send with a live batch permission skips the card; without one the card is the yes. */
+export function sendPermission(input: Record<string, unknown>, permissions: Permission[]): Permission | null {
+  return livePermission(permissions, input.permission_id, 'send')
+}
+
+/** Hard limits the server keeps whatever the model asks: the words tell it what to do instead. */
+export function capFor(name: string, usage: Usage, counts: { opensLastHour: number; connectsToday: number; messagesToday: number }): string | null {
+  if (name === 'open_page') {
+    if (usage.opens >= OPENS_PER_THREAD) return `This conversation has opened ${OPENS_PER_THREAD} profiles, its limit. Work with what you have, or tell the recruiter to start a new conversation.`
+    if (counts.opensLastHour >= OPENS_PER_HOUR) return `The recruiter's conversations opened ${OPENS_PER_HOUR} profiles in the last hour, the limit. Tell them Gio can open more in a while.`
+  }
+  if (name === 'send_connection' && counts.connectsToday >= CONNECTS_PER_DAY) return `${CONNECTS_PER_DAY} connection requests went out today, the daily limit. Tell the recruiter Gio can send more tomorrow.`
+  if (name === 'send_message' && counts.messagesToday >= MESSAGES_PER_DAY) return `${MESSAGES_PER_DAY} messages went out today, the daily limit. Tell the recruiter Gio can send more tomorrow.`
+  return null
+}
+
+/** The text of a send tool call, trimmed to LinkedIn's limits; empty when nothing usable was given. */
+export function sendTextFrom(action: SendAction, input: Record<string, unknown>): string {
+  const raw = action === 'connect' ? input.note : input.text
+  const text = typeof raw === 'string' ? raw.replace(/\r/g, '').trim() : ''
+  return text.slice(0, action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
+}
+
+/** The recruiter's own words from the card, within the same limits. */
+export function approvedText(action: SendAction, text: string | null, fallback: string): string {
+  const t = typeof text === 'string' ? text.replace(/\r/g, '').trim() : ''
+  return (t || fallback).slice(0, action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
+}
+
+/** Has this conversation already written to this person this way? */
+export function alreadySent(sent: unknown, linkedinUrl: string | null, action: SendAction): boolean {
+  if (!linkedinUrl || !Array.isArray(sent)) return false
+  return (sent as Array<Record<string, unknown>>).some((s) => s.linkedin_url === linkedinUrl && s.action === action)
+}
+
 /** One use of a permission; a used-up one stays listed with left 0. */
 export function spendPermission(permissions: Permission[], id: string, n = 1): Permission[] {
   return permissions.map((p) => (p.id === id ? { ...p, left: Math.max(0, p.left - n) } : p))
@@ -447,7 +756,7 @@ export interface AskInput {
 export function askFromInput(input: Record<string, unknown>): AskInput {
   const question = typeof input.question === 'string' ? input.question.trim().slice(0, 300) : ''
   const detail = typeof input.detail === 'string' && input.detail.trim() ? input.detail.trim().slice(0, 600) : null
-  const permission = input.permission === 'add' || input.permission === 'credits' ? input.permission : 'none'
+  const permission = input.permission === 'add' || input.permission === 'credits' || input.permission === 'send' ? input.permission : 'none'
   const raw = typeof input.count === 'number' && Number.isFinite(input.count) ? Math.round(input.count) : null
   const count = permission === 'none' ? null : Math.min(50, Math.max(1, raw ?? 1))
   return { question: question || 'Go ahead?', detail, permission, count }
@@ -541,6 +850,81 @@ export function threadTitle(text: string, max = 60): string {
 export interface Names {
   person: string | null
   jobs: Record<string, string>
+  /** The person on the profile open in Gio's working tab. */
+  opened?: string | null
+  /** The last page read's elements, by ref, for "Clicking Show all experiences". */
+  elements?: Record<number, string>
+}
+
+const refLabel = (names: Names, ref: unknown): string | null => (typeof ref === 'number' && names.elements && names.elements[ref]) || null
+
+function quoteShort(text: unknown, max = 60): string {
+  const t = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
+  return t.length > max ? `"${t.slice(0, max - 1)}..."` : `"${t}"`
+}
+
+/** The label of a browser step the panel shows while the extension works. */
+export function browserStepLabel(name: string, input: Record<string, unknown>, names: Names): string {
+  switch (name) {
+    case 'open_page': {
+      const url = typeof input.url === 'string' ? input.url : ''
+      const kind = pageKindOf(url)
+      if (kind === 'profile') return 'Opening a LinkedIn profile'
+      if (kind === 'search') return 'Opening a LinkedIn search'
+      if (kind === 'recruiter') return 'Opening LinkedIn Recruiter'
+      if (kind === 'gio') return 'Opening Gio'
+      return 'Opening a page'
+    }
+    case 'read_page':
+      return 'Reading the page'
+    case 'click': {
+      const label = refLabel(names, input.ref)
+      return label ? `Clicking ${quoteShort(label, 40)}` : 'Clicking'
+    }
+    case 'type_text':
+      return `Typing ${quoteShort(input.text)}`
+    case 'scroll':
+      return input.direction === 'up' ? 'Scrolling up' : input.direction === 'end' ? 'Scrolling to the end' : input.direction === 'top' ? 'Scrolling to the top' : 'Scrolling down'
+    default:
+      return 'Working in the tab'
+  }
+}
+
+/** The line under a finished browser step. */
+export function browserStepDetail(result: BrowserResult): string | null {
+  if (!result.ok) {
+    if (result.code === 'CHECKPOINT') return 'LinkedIn asked for a check'
+    return result.error ?? 'Did not go through'
+  }
+  const page = result.page
+  if (!page) return result.note
+  if (page.checkpoint) return 'LinkedIn asked for a check'
+  if (page.kind === 'profile' && page.person) {
+    const p = page.person as { name?: unknown; current_title?: unknown; current_company?: unknown }
+    const name = typeof p.name === 'string' ? p.name : null
+    const role = [p.current_title, p.current_company].filter((x): x is string => typeof x === 'string' && !!x).join(' at ')
+    if (name) return role ? `${name} · ${role}` : name
+  }
+  const title = page.title.replace(/\s*[|–-]\s*LinkedIn\s*$/i, '').trim()
+  return result.note ?? (title || null)
+}
+
+/** The label of a send step: who and what. */
+export function sendStepLabel(action: SendAction, personName: string | null): string {
+  const who = personName ?? 'this person'
+  return action === 'connect' ? `Connection request to ${who}` : `Message to ${who}`
+}
+
+/** What a send came to, in the panel's words, from the extension's note. */
+export function sendStepDetail(action: SendAction, result: BrowserResult): string {
+  if (!result.ok) return result.code === 'CHECKPOINT' ? 'LinkedIn asked for a check' : result.error ?? 'Did not go through'
+  const note = result.note ?? 'sent'
+  if (note === 'sent') return action === 'connect' ? 'Request sent' : 'Message sent'
+  if (note === 'pending') return 'A request was already pending'
+  if (note === 'connected') return 'Already connected'
+  if (note === 'no_button') return action === 'connect' ? 'No Connect button on this profile' : 'No Message button on this profile'
+  if (note === 'text_mismatch') return 'The text on the page did not match; nothing was sent'
+  return note
 }
 
 const who = (names: Names, input: Record<string, unknown>): string => {
@@ -576,8 +960,12 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return input.phone === true ? 'Finding a phone' : 'Finding contact details'
     case 'ask_user':
       return 'Asking you'
+    case 'send_connection':
+      return sendStepLabel('connect', names.opened ?? null)
+    case 'send_message':
+      return sendStepLabel('message', names.opened ?? null)
     default:
-      return 'Working'
+      return isBrowserTool(name) ? browserStepLabel(name, input, names) : 'Working'
   }
 }
 
@@ -735,6 +1123,19 @@ export function toolUses(content: unknown): Array<{ id: string; name: string; in
 
 // ---------- the panel's view ----------
 
+/** What waits on the panel: a question, browser steps to run, or a draft to send. Never the held results. */
+export type PendingView =
+  | { kind: 'ask'; id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null }
+  | { kind: 'browser'; calls: BrowserCall[] }
+  | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number }
+
+export function pendingView(pending: Pending | null): PendingView | null {
+  if (!pending) return null
+  if (pending.kind === 'ask') return { kind: 'ask', id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count }
+  if (pending.kind === 'browser') return { kind: 'browser', calls: pending.calls }
+  return { kind: 'send', id: pending.id, action: pending.action, person_name: pending.person_name, linkedin_url: pending.linkedin_url, text: pending.text, max: pending.action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX }
+}
+
 /** What a thread shows the panel: never the transcript, never held results. */
 export interface RunView {
   id: string
@@ -744,11 +1145,11 @@ export interface RunView {
   status: RunStatus
   turns: Turn[]
   steps: Step[]
-  pending: { id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null } | null
+  pending: PendingView | null
   /** The latest reply (kept for the older panel). */
   report: string | null
   error: string | null
-  usage: { turns: number; tokens: number; adds: number; lookups: number }
+  usage: { turns: number; tokens: number; adds: number; lookups: number; opens: number; connects: number; messages: number }
   created_at: string
   updated_at: string | null
   finished_at: string | null
@@ -794,12 +1195,10 @@ export function runView(row: RunRow): RunView {
     status: row.status,
     turns,
     steps: Array.isArray(row.steps) ? (row.steps as Step[]).map((s) => ({ ...s, turn: typeof s.turn === 'number' ? s.turn : 1 })) : [],
-    pending: pending && pending.kind === 'ask'
-      ? { id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count }
-      : null,
+    pending: pendingView(pending),
     report: lastReply ?? null,
     error: row.error,
-    usage: { turns: usage.turns, tokens: tokensUsed(usage), adds: usage.adds, lookups: usage.lookups },
+    usage: { turns: usage.turns, tokens: tokensUsed(usage), adds: usage.adds, lookups: usage.lookups, opens: usage.opens, connects: usage.connects, messages: usage.messages },
     created_at: row.created_at,
     updated_at: row.updated_at ?? null,
     finished_at: row.finished_at,
