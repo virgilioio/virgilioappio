@@ -11,6 +11,7 @@
 //   ask              Gio answers about the person on screen (phase 2, 2026-12-18)
 //   find_create      a Find search for a job (the job's own criteria), from the profile (people like this one) or a prompt
 //   find_run         run it and hand the panel the first rows and the Find page link
+//   find_link        file a search under a job afterwards (the job the recruiter chose)
 //
 // Who: the signed-in person (their own token, callerFromRequest), with the talent
 // pool rule (talentPoolFor). Reads that should follow what they can see in Gio
@@ -787,6 +788,33 @@ async function handleFindRun(ctx: Ctx, body: Json) {
   return { project_id: projectId, url: `/find/${projectId}`, places, ...summary };
 }
 
+/**
+ * Files a search under a job afterwards (2026-12-18): the job the recruiter chose after
+ * a search Gio ran without one. The caller's own rights: the job must be one whose
+ * pipeline they open, and the search one they may change (sourcing_projects' rules).
+ */
+async function handleFindLink(ctx: Ctx, body: Json) {
+  const projectId = typeof body.project_id === 'string' ? body.project_id : null;
+  const jobId = typeof body.job_id === 'string' ? body.job_id : null;
+  if (!projectId || !jobId) throw new Refusal('project_id and job_id are needed.', 400, 'BAD_REQUEST');
+  const job = await visibleJob(ctx, jobId);
+  const { data: jobRow } = await ctx.user.from('jobs').select('job_code').eq('id', jobId).maybeSingle();
+  const { data: updated, error } = await ctx.user
+    .from('sourcing_projects')
+    .update({ job_id: jobId })
+    .eq('id', projectId)
+    .select('id, name')
+    .maybeSingle();
+  if (error) console.error('[chrome-extension-api] find_link:', error.message);
+  if (!updated) throw new Refusal('This search is not one you can change.', 404, 'NOT_FOUND');
+  return {
+    project_id: projectId,
+    name: (updated as { name?: string }).name ?? null,
+    url: `/find/${projectId}`,
+    job: { id: job.id, title: job.title, job_code: (jobRow as { job_code?: string | null } | null)?.job_code ?? null },
+  };
+}
+
 // ---------- router ----------
 
 serve(async (req) => {
@@ -834,6 +862,7 @@ serve(async (req) => {
       case 'ask': return json(await handleAsk(ctx, body));
       case 'find_create': return json(await handleFindCreate(ctx, body));
       case 'find_run': return json(await handleFindRun(ctx, body));
+      case 'find_link': return json(await handleFindLink(ctx, body));
       default:
         return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
     }

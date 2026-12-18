@@ -7,7 +7,10 @@ import {
   TURNS_PER_RUN,
   addUsage,
   agentSystemPrompt,
+  answerLine,
   answerResult,
+  pageListFrom,
+  profileUrlOf,
   askFromInput,
   gateFor,
   goalMessage,
@@ -74,7 +77,7 @@ describe('tools', () => {
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'link_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -130,10 +133,10 @@ describe('gates', () => {
 describe('questions and answers', () => {
   const ask: PendingAsk = { kind: 'ask', id: 'tu-1', question: 'Spend 3 credits?', detail: null, permission: 'credits', count: 3, held: [] }
   it('reads the model\'s question and bounds the count', () => {
-    expect(askFromInput({ question: ' Spend credits? ', detail: '', permission: 'credits', count: 3 })).toEqual({ question: 'Spend credits?', detail: null, permission: 'credits', count: 3 })
+    expect(askFromInput({ question: ' Spend credits? ', detail: '', permission: 'credits', count: 3 })).toEqual({ question: 'Spend credits?', detail: null, permission: 'credits', count: 3, options: null, other_label: null })
     expect(askFromInput({ question: 'Go on?', detail: null, permission: 'none', count: 9 }).count).toBeNull()
     expect(askFromInput({ question: 'More?', detail: null, permission: 'add', count: 500 }).count).toBe(50)
-    expect(askFromInput({ question: '', detail: null, permission: 'bogus', count: null })).toEqual({ question: 'Go ahead?', detail: null, permission: 'none', count: null })
+    expect(askFromInput({ question: '', detail: null, permission: 'bogus', count: null })).toEqual({ question: 'Go ahead?', detail: null, permission: 'none', count: null, options: null, other_label: null })
   })
   it('a yes gives a permission with the asked count; a no gives none and closes the matter', () => {
     const yes = answerResult(ask, { yes: true, text: null }, 'perm_1', 'now')
@@ -208,7 +211,7 @@ describe('prompt', () => {
   it('carries the rules Allan set and the context', () => {
     const p = agentSystemPrompt(ctx)
     expect(p).toContain('Plan first, act on go')
-    expect(p).toContain('working tab of your own')
+    expect(p).toContain('in their own tab when it is one of those')
     expect(p).toContain('Type only into search boxes')
     expect(p).toContain('only send_connection and send_message')
     expect(p).toContain('Never click Connect, Message, Send')
@@ -343,7 +346,7 @@ describe('usage and output', () => {
       pending: { kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3, held: [{ type: 'tool_result', tool_use_id: 'x', content: 'secret' }] },
       report: null, error: null, usage: { ...EMPTY_USAGE, turns: 2, input: 1500, output: 300, adds: 1 }, created_at: 't0', finished_at: null,
     })
-    expect(view.pending).toEqual({ kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3 })
+    expect(view.pending).toEqual({ kind: 'ask', id: 'tu9', question: 'Spend 3 credits?', detail: 'Three lookups', permission: 'credits', count: 3, options: null, other_label: null })
     expect(JSON.stringify(view)).not.toContain('secret')
     expect(view.usage).toEqual({ turns: 2, tokens: 1800, adds: 1, lookups: 0, opens: 0, connects: 0, messages: 0 })
     expect(view.title).toBe('Find designers')
@@ -547,5 +550,67 @@ describe('safe text (a half emoji ended a conversation, 2026-12-18)', () => {
       const out = pageResultText(r, null, room)
       expect(lone.test(out)).toBe(false)
     }
+  })
+})
+
+describe('choices and people read off a page (2026-12-18)', () => {
+  const ask = (input: Record<string, unknown>) => {
+    const q = askFromInput(input)
+    return { kind: 'ask' as const, id: 't1', question: q.question, detail: q.detail, permission: q.permission, count: q.count, options: q.options, other_label: q.other_label, held: [] }
+  }
+
+  it('puts the one Recommended row first and keeps at most five', () => {
+    const q = askFromInput({
+      question: 'Which job is this search for?',
+      permission: 'none',
+      options: [
+        { label: 'No job' },
+        { label: 'Senior Designer', value: 'j1', recommended: true, detail: 'VG-7K3P · Acme' },
+        { label: 'Product Designer', value: 'j2', recommended: true },
+        { label: 'a' }, { label: 'b' }, { label: 'c' },
+      ],
+      other_label: 'Another job...',
+    })
+    expect(q.options?.length).toBe(5)
+    expect(q.options?.[0]).toMatchObject({ label: 'Senior Designer', value: 'j1', recommended: true })
+    expect(q.options?.filter((o) => o.recommended).length).toBe(1)
+    expect(q.other_label).toBe('Another job...')
+  })
+
+  it('never turns a permission question into a choice', () => {
+    const q = askFromInput({ question: 'Spend 3 credits?', permission: 'credits', count: 3, options: [{ label: 'x' }] })
+    expect(q.options).toBeNull()
+  })
+
+  it('gives the model the picked row and its value, and none when nothing was picked', () => {
+    const a = ask({ question: 'Which job?', permission: 'none', options: [{ label: 'Senior Designer', value: 'j1', recommended: true }, { label: 'No job' }] })
+    const chose = answerResult(a, { yes: true, text: null, choice: 0 }, 'p', 'now')
+    expect(JSON.parse(chose.content)).toMatchObject({ answer: 'chose', label: 'Senior Designer', value: 'j1' })
+    expect(chose.permission).toBeNull()
+    expect(answerLine(a, { yes: true, text: null, choice: 1 })).toBe('Chose: No job')
+    expect(JSON.parse(answerResult(a, { yes: false, text: null, choice: null }, 'p', 'now').content).answer).toBe('none')
+  })
+
+  it('lists only people with a LinkedIn profile address, once each, with Gio\'s reasons as picks', () => {
+    const list = pageListFrom({
+      title: 'Designers in Mexico',
+      people: [
+        { name: 'Priya Raman', linkedin_url: 'https://www.linkedin.com/in/priya/?trk=x', title: 'Designer', why: 'Fintech, 6 years' },
+        { name: 'Priya again', linkedin_url: 'https://mx.linkedin.com/in/priya' },
+        { name: 'No link', linkedin_url: 'https://example.com/in/x' },
+        { name: 'Ana', linkedin_url: 'https://www.linkedin.com/talent/profile/AEMA' },
+      ],
+    }, 'page_1', 'https://www.linkedin.com/search/results/people/?keywords=designer', null)
+    expect(list.rows.map((r) => r.linkedin_url)).toEqual(['https://www.linkedin.com/in/priya', 'https://www.linkedin.com/talent/profile/AEMA'])
+    expect(list.picks).toEqual([{ key: 'p1', why: 'Fintech, 6 years' }])
+    expect(list.source).toBe('page')
+    expect(list.counts.total).toBe(2)
+    expect(profileUrlOf('http://www.linkedin.com/in/x')).toBeNull()
+  })
+
+  it('has the new tools', () => {
+    const names = AGENT_TOOLS.map((t) => t.name)
+    expect(names).toContain('list_people')
+    expect(names).toContain('link_search')
   })
 })

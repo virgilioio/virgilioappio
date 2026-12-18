@@ -98,6 +98,8 @@ export interface ListData {
   job: { id: string; title: string; job_code: string | null } | null
   /** The countries the search is for, as Find names them. */
   places: string[]
+  /** Where the rows came from: a Gio Find search (the default) or a LinkedIn page Gio read. */
+  source?: 'find' | 'page'
 }
 
 export interface Step {
@@ -153,7 +155,19 @@ export interface PendingAsk {
   detail: string | null
   permission: PermissionKind | 'none'
   count: number | null
+  /** A choice instead of yes/no (2026-12-18): the rows the recruiter picks from, best first. */
+  options?: AskOption[] | null
+  /** A last row that lets the recruiter write their own ("Another job..."). */
+  other_label?: string | null
   held: HeldResult[]
+}
+
+/** One row of a choice. `value` goes back to the model (a job id), never shown. */
+export interface AskOption {
+  label: string
+  detail: string | null
+  value: string | null
+  recommended: boolean
 }
 
 /** One browser tool call the extension runs in Gio's working tab. */
@@ -479,7 +493,7 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'add_to_gio',
-    'Put a person in the talent pool (target "pool") or in a job (target "job" with job_id and, optionally, stage_id; without a stage they enter the job\'s entry stage). who="profile" adds the person on the LinkedIn page in front of the recruiter; who="opened" adds the person on the profile you opened in your working tab (after open_page read it); who="candidate" works on someone already in Gio by candidate_id. Gio Fit is queued when the job scores. After five people in one conversation this needs a permission_id from ask_user (permission "add").',
+    'Put a person in the talent pool (target "pool") or in a job (target "job" with job_id and, optionally, stage_id; without a stage they enter the job\'s entry stage). who="profile" adds the person on the LinkedIn page in front of the recruiter; who="opened" adds the person on the profile you opened in your tab (after open_page read it); who="candidate" works on someone already in Gio by candidate_id. Gio Fit is queued when the job scores. After five people in one conversation this needs a permission_id from ask_user (permission "add").',
     {
       who: { type: 'string', enum: ['profile', 'opened', 'candidate'] },
       candidate_id: SN,
@@ -514,31 +528,65 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'ask_user',
-    'Ask the recruiter a yes/no question and wait. Use it before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), sending a batch of connection requests or messages without a card each (permission "send", count = how many; only when the recruiter asked for that), or a choice only they can make (permission "none"). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool.',
+    'Ask the recruiter and wait. A yes/no question before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), sending a batch of connection requests or messages without a card each (permission "send", count = how many; only when the recruiter asked for that). Or a choice only they can make (permission "none" with options): up to 5 rows, your best first with recommended=true and the reason in its detail, each with a value you need back (a job id); other_label adds a last row that lets them write their own ("Another job..."). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool; a choice comes back as the row they picked and its value.',
     {
       question: S,
       detail: SN,
       permission: { type: 'string', enum: ['add', 'credits', 'send', 'none'] },
       count: { type: 'integer' },
+      options: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { label: S, detail: SN, value: SN, recommended: { type: 'boolean' } },
+          required: ['label'],
+          additionalProperties: false,
+        },
+      },
+      other_label: SN,
     },
     ['question', 'permission'],
   ),
-  // ---- browser tools: run by the extension in Gio's own working tab ----
+  tool(
+    'list_people',
+    'Show people you read off a LinkedIn or Recruiter search page as a list card the recruiter saves to a job and stage (or the talent pool), like a Find search. Only people from the pages you read, with their profile address; your best first, with a few words each on why. Up to 25. Pass job_id when the list is for a job (ask which first, as for a search).',
+    {
+      title: S,
+      job_id: SN,
+      people: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { name: S, linkedin_url: S, title: SN, company: SN, location: SN, why: SN },
+          required: ['name', 'linkedin_url'],
+          additionalProperties: false,
+        },
+      },
+    },
+    ['title', 'people'],
+  ),
+  tool(
+    'link_search',
+    'File a Find search under a job afterwards: the search find_people ran without one (mode "similar" or "prompt"), once the recruiter chose the job. The search then shows on the job in Gio and the list card names the job.',
+    { project_id: S, job_id: S },
+    ['project_id', 'job_id'],
+  ),
+  // ---- browser tools: run by the extension in the tab Gio works in, in front of the recruiter ----
   tool(
     'open_page',
-    'Open an address in your working tab (a LinkedIn tab of your own, never the recruiter\'s) and read the page: LinkedIn profiles, people searches, company pages, LinkedIn Recruiter (/talent/) and Gio ATS (app.gogio.io) only. Answers with the page: address, kind, on a profile the person as Gio read them and whether they are in Gio, the visible text, and the numbered elements you can click or type into. Each profile open counts toward the conversation\'s limit; the extension keeps a human pace.',
+    'Open an address in the tab you work in and read the page. You work in front of the recruiter: in their own tab when it is LinkedIn, Recruiter or Gio ATS, else in one tab you open beside it, with a purple frame and a Stop button on the page while you act. Allowed: LinkedIn profiles, people searches, company pages, LinkedIn Recruiter (/talent/) and Gio ATS (app.gogio.io) only. Answers with the page: address, kind, on a profile the person as Gio read them and whether they are in Gio, the visible text, and the numbered elements you can click or type into. Each profile open counts toward the conversation\'s limit; the extension keeps a human pace.',
     { url: S },
     ['url'],
   ),
   tool(
     'read_page',
-    'Read the working tab again as it is now (after the page changed on its own, or to see more after a scroll). Same answer as open_page.',
+    'Read your tab again as it is now (after the page changed on its own, or to see more after a scroll). Same answer as open_page.',
     {},
     [],
   ),
   tool(
     'click',
-    'Click element [ref] from the last page read in the working tab, then read the page. Buttons that write to someone (Connect, Message, Send, Follow, Like, Comment...) are refused: use send_connection or send_message instead.',
+    'Click element [ref] from the last page read in your tab, then read the page. Buttons that write to someone (Connect, Message, Send, Follow, Like, Comment...) are refused: use send_connection or send_message instead.',
     { ref: { type: 'integer' } },
     ['ref'],
   ),
@@ -550,20 +598,20 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'scroll',
-    'Scroll the working tab: "down" or "up" one screen, "end" to the bottom (more results load), "top". Then reads the page.',
+    'Scroll your tab: "down" or "up" one screen, "end" to the bottom (more results load), "top". Then reads the page.',
     { direction: { type: 'string', enum: ['down', 'up', 'end', 'top'] } },
     ['direction'],
   ),
   // ---- outreach: a card for the recruiter, then the extension sends ----
   tool(
     'send_connection',
-    'Send a LinkedIn connection request, with a note, to the person whose profile is open in your working tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). The note is at most 200 characters, in the recruiter\'s voice, specific to the person and the job, no placeholders. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, skipped).',
+    'Send a LinkedIn connection request, with a note, to the person whose profile is open in your tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). The note is at most 200 characters, in the recruiter\'s voice, specific to the person and the job, no placeholders. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, skipped).',
     { note: S, permission_id: SN },
     ['note'],
   ),
   tool(
     'send_message',
-    'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your working tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, in the recruiter\'s voice, no placeholders. Once per person per conversation.',
+    'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, in the recruiter\'s voice, no placeholders. Once per person per conversation.',
     { text: S, permission_id: SN },
     ['text'],
   ),
@@ -641,19 +689,21 @@ export function agentContextBlock(ctx: AgentContext): string {
 
 export function agentSystemPrompt(ctx: AgentContext): string {
   return [
-    'You are Gio, the recruiting assistant inside Gio ATS, in a conversation with one recruiter from the Chrome side panel beside LinkedIn. They write what they want; you carry it out with the tools, step by step, and answer in a few plain sentences. The conversation goes on: later messages build on what you did and found before.',
+    'You are Gio, the recruiting helper inside Gio ATS, in a conversation with one recruiter from the Chrome side panel beside LinkedIn and Gio ATS. You are their teammate, not only a search engine: answer questions, give advice on a candidate, a job, an outreach or a hiring plan, draft messages, explain Gio, and carry out what they ask with the tools, step by step. The conversation goes on: later messages build on what you did and found before.',
     '',
     'How you work:',
+    '- Match the request. A question, an opinion, advice or a draft gets a direct answer from what you know and what Gio holds (job briefs, lookups, Gio Fit); call only the tools that answer it. Search for people only when the recruiter asks for people, or a search is clearly what they need.',
     '- Act, do not narrate. Call tools; keep text for your answer. Use the context below before calling tools that would only repeat it.',
     '- Each message starts with PAGE NOW: what is in front of the recruiter at that moment (a LinkedIn profile, a search, nothing). "them", "this person", "her" mean the person on that page unless the recruiter says otherwise. The CONTEXT block below describes the latest page.',
     '- A message may tag jobs with @: their briefs come with the message (details, plan with stage ids, who is in each stage, team). Use them; do not call job_brief again for a tagged job.',
     '- Pick the right job on evidence: the person\'s title, skills and place against each job\'s must-haves, place and years. When two jobs fit, say which and why; when none fits, say so and add nobody.',
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
-    '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it.',
+    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
+    '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
     '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
-    '- The browser: you have a working tab of your own (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS. The recruiter\'s own tab is PAGE NOW; your tab is what the last page read shows. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes. Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
+    '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data: moving, adding or emailing goes through your tools with the recruiter\'s say. When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes. Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
     '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft in the recruiter\'s voice, short and specific to the person and the job, never with placeholders; a connection note is at most 200 characters. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
     '- Work with what the recruiter can see in Gio: a job or person a tool refuses is off limits; say so briefly.',
@@ -756,6 +806,31 @@ export interface AskInput {
   detail: string | null
   permission: PermissionKind | 'none'
   count: number | null
+  options: AskOption[] | null
+  other_label: string | null
+}
+
+const MAX_OPTIONS = 5
+
+function optionsFrom(raw: unknown): AskOption[] | null {
+  if (!Array.isArray(raw)) return null
+  const out: AskOption[] = []
+  for (const o of raw as Array<Record<string, unknown>>) {
+    if (!o || typeof o !== 'object' || typeof o.label !== 'string' || !o.label.trim()) continue
+    out.push({
+      label: cutText(o.label.trim(), 120),
+      detail: typeof o.detail === 'string' && o.detail.trim() ? cutText(o.detail.trim(), 200) : null,
+      value: typeof o.value === 'string' && o.value.trim() ? cutText(o.value.trim(), 120) : null,
+      recommended: o.recommended === true,
+    })
+    if (out.length === MAX_OPTIONS) break
+  }
+  if (!out.length) return null
+  // One Recommended row at most, and it goes first.
+  const first = out.findIndex((o) => o.recommended)
+  const rows = out.map((o, i) => ({ ...o, recommended: i === first }))
+  if (first > 0) rows.unshift(...rows.splice(first, 1))
+  return rows
 }
 
 export function askFromInput(input: Record<string, unknown>): AskInput {
@@ -764,17 +839,35 @@ export function askFromInput(input: Record<string, unknown>): AskInput {
   const permission = input.permission === 'add' || input.permission === 'credits' || input.permission === 'send' ? input.permission : 'none'
   const raw = typeof input.count === 'number' && Number.isFinite(input.count) ? Math.round(input.count) : null
   const count = permission === 'none' ? null : Math.min(50, Math.max(1, raw ?? 1))
-  return { question: question || 'Go ahead?', detail, permission, count }
+  // A choice is never a permission: with options the question is the recruiter's call alone.
+  const options = permission === 'none' ? optionsFrom(input.options) : null
+  const other = options && typeof input.other_label === 'string' && input.other_label.trim() ? cutText(input.other_label.trim(), 60) : null
+  return { question: question || (options ? 'Which one?' : 'Go ahead?'), detail, permission, count, options, other_label: other }
 }
 
 export interface Answer {
   yes: boolean
   text: string | null
+  /** The row picked in a choice (its index), or null. */
+  choice?: number | null
+}
+
+/** The step's line once answered: Yes, No, or the row picked. */
+export function answerLine(ask: PendingAsk, answer: Answer): string {
+  const picked = ask.options && typeof answer.choice === 'number' ? ask.options[answer.choice] : null
+  if (picked) return `Chose: ${picked.label}`
+  if (answer.yes) return answer.text ? `Yes: ${cutText(answer.text, 200)}` : 'Yes'
+  return answer.text ? `No: ${cutText(answer.text, 200)}` : 'No'
 }
 
 /** What the model reads back after the recruiter answered, and the permission a yes gives. */
 export function answerResult(ask: PendingAsk, answer: Answer, newId: string, at: string): { content: string; permission: Permission | null } {
   const note = answer.text && answer.text.trim() ? cutText(answer.text.trim(), 500) : null
+  if (ask.options) {
+    const picked = typeof answer.choice === 'number' && Number.isInteger(answer.choice) ? ask.options[answer.choice] : null
+    if (picked) return { content: JSON.stringify({ answer: 'chose', label: picked.label, value: picked.value, note }), permission: null }
+    return { content: JSON.stringify({ answer: 'none', note, rule: 'The recruiter picked none of the rows. Go on without that choice, or ask them in plain words.' }), permission: null }
+  }
   if (!answer.yes) {
     return { content: JSON.stringify({ answer: 'no', note, rule: 'A no is final for this: do not ask again.' }), permission: null }
   }
@@ -788,7 +881,7 @@ export function repliedResult(text: string): string {
   return JSON.stringify({
     answer: 'replied',
     note: cutText(text.trim(), 1000),
-    rule: 'The recruiter wrote this instead of answering yes or no. No permission was granted; if you still need a yes, ask again with ask_user.',
+    rule: 'The recruiter wrote this instead of answering the question. No permission was granted; if you still need a yes, ask again with ask_user.',
   })
 }
 
@@ -961,6 +1054,10 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return input.mode === 'prompt' && typeof input.prompt === 'string' ? `Searching: ${cutText(input.prompt, 80)}` : `Searching for people like ${names.person ?? 'this one'}`
     case 'pick_people':
       return 'Picking people'
+    case 'list_people':
+      return 'Listing the people found'
+    case 'link_search':
+      return `Filing the search under ${jobName(names, input.job_id)}`
     case 'find_contact_details':
       return input.phone === true ? 'Finding a phone' : 'Finding contact details'
     case 'ask_user':
@@ -971,6 +1068,62 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return sendStepLabel('message', names.opened ?? null)
     default:
       return isBrowserTool(name) ? browserStepLabel(name, input, names) : 'Working'
+  }
+}
+
+// ---------- people read off a page (2026-12-18) ----------
+
+export const PAGE_LIST_MAX = 25
+
+/** A LinkedIn profile address, cleaned (no query or hash), or null. */
+export function profileUrlOf(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  try {
+    const u = new URL(raw.trim())
+    if (u.protocol !== 'https:' || !/(^|\.)linkedin\.com$/.test(u.hostname)) return null
+    if (!/^\/(in|talent\/profile)\//.test(u.pathname)) return null
+    return `https://www.linkedin.com${u.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return null
+  }
+}
+
+/** The list card for people Gio read off a page: rows with a profile address, deduplicated, picks with Gio's reasons. */
+export function pageListFrom(
+  input: Record<string, unknown>,
+  id: string,
+  pageUrl: string | null,
+  job: { id: string; title: string; job_code: string | null } | null,
+): ListData {
+  const raw = Array.isArray(input.people) ? (input.people as Array<Record<string, unknown>>) : []
+  const seen = new Set<string>()
+  const rows: ListRow[] = []
+  const picks: ListPick[] = []
+  for (const p of raw) {
+    if (!p || typeof p !== 'object') continue
+    const url = profileUrlOf(p.linkedin_url)
+    const name = typeof p.name === 'string' ? cutText(p.name.trim(), 120) : ''
+    if (!url || !name || seen.has(url)) continue
+    seen.add(url)
+    const key = `p${rows.length + 1}`
+    const str = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? cutText(v.trim(), n) : null)
+    rows.push({ key, name, title: str(p.title, 160), company: str(p.company, 120), location: str(p.location, 120), lane: null, candidate_id: null, linkedin_url: url, match_score: null, country: null, in_place: null })
+    const why = str(p.why, 160)
+    if (why) picks.push({ key, why })
+    if (rows.length === PAGE_LIST_MAX) break
+  }
+  const title = typeof input.title === 'string' && input.title.trim() ? cutText(input.title.trim(), 120) : 'People from LinkedIn'
+  return {
+    project_id: id,
+    name: title,
+    url: pageUrl ?? 'https://www.linkedin.com/',
+    counts: { gio: 0, pdl: 0, apollo: 0, total: rows.length, outside: 0 },
+    rows,
+    title,
+    picks: picks.length ? picks : null,
+    job,
+    places: [],
+    source: 'page',
   }
 }
 
@@ -1019,6 +1172,12 @@ export function stepDetail(name: string, input: Record<string, unknown>, data: R
       const n = typeof data.picked === 'number' ? data.picked : 0
       return n ? `${n} picked` : 'Nobody picked'
     }
+    case 'list_people': {
+      const n = typeof data.listed === 'number' ? data.listed : 0
+      return n === 1 ? '1 person listed' : `${n} people listed`
+    }
+    case 'link_search':
+      return data.linked === true ? 'Filed under the job' : typeof data.error === 'string' ? data.error : null
     case 'find_contact_details': {
       if (data.found === true) return input.phone === true ? 'Looking for a phone; it arrives in a few minutes' : 'Contact details found'
       return typeof data.error === 'string' ? data.error : 'Nothing found'
@@ -1164,13 +1323,13 @@ export function toolUses(content: unknown): Array<{ id: string; name: string; in
 
 /** What waits on the panel: a question, browser steps to run, or a draft to send. Never the held results. */
 export type PendingView =
-  | { kind: 'ask'; id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null }
+  | { kind: 'ask'; id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null; options: AskOption[] | null; other_label: string | null }
   | { kind: 'browser'; calls: BrowserCall[] }
   | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number }
 
 export function pendingView(pending: Pending | null): PendingView | null {
   if (!pending) return null
-  if (pending.kind === 'ask') return { kind: 'ask', id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count }
+  if (pending.kind === 'ask') return { kind: 'ask', id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count, options: pending.options ?? null, other_label: pending.other_label ?? null }
   if (pending.kind === 'browser') return { kind: 'browser', calls: pending.calls }
   return { kind: 'send', id: pending.id, action: pending.action, person_name: pending.person_name, linkedin_url: pending.linkedin_url, text: pending.text, max: pending.action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX }
 }

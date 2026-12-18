@@ -40,8 +40,8 @@ import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
-  addUsage, agentSystemPrompt, alreadySent, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
+  cutText, pageListFrom, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
@@ -350,8 +350,8 @@ async function applyPage(ctx: Ctx, run: RunRecord, raw: Json | null) {
   const person = raw.person ? shapePerson(raw.person, (raw.person as Json).linkedin_url as string | undefined) : null;
   const linkedin_url = normalizeLinkedinUrl(typeof raw.linkedin_url === 'string' ? raw.linkedin_url : person?.linkedin_url ?? null);
   const candidateId = typeof raw.candidate_id === 'string' ? raw.candidate_id : null;
-  const kind = typeof raw.page_kind === 'string' ? raw.page_kind.slice(0, 20) : typeof raw.page === 'string' ? raw.page.slice(0, 20) : null;
-  const title = typeof raw.page_title === 'string' ? raw.page_title.slice(0, 120) : null;
+  const kind = typeof raw.page_kind === 'string' ? cutText(raw.page_kind, 20) : typeof raw.page === 'string' ? cutText(raw.page, 20) : null;
+  const title = typeof raw.page_title === 'string' ? cutText(raw.page_title, 120) : null;
 
   const before = run.context;
   const samePerson = linkedin_url && before.linkedin_url === linkedin_url;
@@ -571,6 +571,33 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       setStep(run, step.id, { data: { ...step.data, title, picks } });
       return { data: { picked: picks.length, picks }, error: false };
     }
+    case 'list_people': {
+      const jobId = typeof input.job_id === 'string' ? input.job_id : null;
+      const known = jobId ? ((Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string; job_code?: string | null }>).find((j) => j.id === jobId) : null;
+      const job = jobId && (known || names.jobs[jobId]) ? { id: jobId, title: known?.title ?? names.jobs[jobId], job_code: known?.job_code ?? null } : null;
+      const browser = (run.context.browser ?? null) as { url?: string | null; kind?: string | null } | null;
+      const pageUrl = browser && (browser.kind === 'search' || browser.kind === 'recruiter') && typeof browser.url === 'string' ? browser.url : null;
+      const list = pageListFrom(input, `page_${newId().slice(0, 8)}`, pageUrl, job);
+      if (!list.rows.length) return { data: { error: 'No one with a LinkedIn profile address to list. Read the search page first and pass each person\'s profile address.' }, error: true };
+      return { data: { listed: list.rows.length, project_id: list.project_id }, error: false, list };
+    }
+    case 'link_search': {
+      const projectId = typeof input.project_id === 'string' ? input.project_id : null;
+      const step = projectId ? [...run.steps].reverse().find((s) => s.kind === 'list' && s.data?.project_id === projectId) : null;
+      if (!step || !step.data) return { data: { error: 'No search with that project_id in this conversation.' }, error: true };
+      if (step.data.source === 'page') {
+        // People read off a page are no Find search: the card keeps the job for its Save button.
+        const jobId = typeof input.job_id === 'string' ? input.job_id : '';
+        setStep(run, step.id, { data: { ...step.data, job: { id: jobId, title: names.jobs[jobId] ?? 'the job', job_code: null } } });
+        return { data: { linked: true }, error: false };
+      }
+      const r = await callApi(ctx, 'find_link', { project_id: projectId, job_id: input.job_id });
+      if (!r.ok) return { data: r.data, error: true };
+      const job = listJobFrom(r.data.job);
+      if (job) names.jobs[job.id] = job.title;
+      setStep(run, step.id, { data: { ...step.data, job } });
+      return { data: { linked: true, job }, error: false };
+    }
     case 'find_contact_details': {
       const r = await callApi(ctx, 'contact_details', { candidate_id: input.candidate_id, phone: input.phone === true }, 90_000);
       if (!r.ok) return { data: r.data, error: true };
@@ -757,7 +784,7 @@ async function recordOutreach(ctx: Ctx, run: RunRecord, call: BrowserCall, resul
     const { error: actErr } = await admin.from('activities').insert({
       activity_type: 'linkedin_outreach',
       title: action === 'connect' ? 'LinkedIn connection request sent' : 'LinkedIn message sent',
-      description: text.slice(0, 1000),
+      description: cutText(text, 1000),
       entity_type: 'candidate',
       entity_id: candidateId,
       user_id: run.user_id,
@@ -822,7 +849,7 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
 }
 
 /** One stretch of work on a run; the run is saved as it goes and released at the end. */
-async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null } | null, browserResults: unknown = null) {
+async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null; choice?: number | null } | null, browserResults: unknown = null) {
   if (run.pending && run.pending.kind === 'ask') {
     if (!answer) {
       await saveRun(run, true);
@@ -831,7 +858,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     const at = nowIso();
     const { content, permission } = answerResult(run.pending, answer, `perm_${newId().slice(0, 8)}`, at);
     if (permission) run.permissions = [...run.permissions, permission];
-    setStep(run, run.pending.id, { state: 'answered', detail: answer.yes ? (answer.text ? `Yes: ${answer.text.slice(0, 200)}` : 'Yes') : answer.text ? `No: ${answer.text.slice(0, 200)}` : 'No' });
+    setStep(run, run.pending.id, { state: 'answered', detail: answerLine(run.pending, answer) });
     run.messages = [...run.messages, { role: 'user', content: [...run.pending.held, { type: 'tool_result', tool_use_id: run.pending.id, content }] }];
     run.pending = null;
     run.status = 'running';
@@ -963,7 +990,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
       }
       const q = askFromInput(ask.input);
       pushStep(run, { id: ask.id, kind: 'ask', label: q.question, detail: q.detail, state: 'waiting' });
-      run.pending = { kind: 'ask', id: ask.id, question: q.question, detail: q.detail, permission: q.permission, count: q.count, held: results };
+      run.pending = { kind: 'ask', id: ask.id, question: q.question, detail: q.detail, permission: q.permission, count: q.count, options: q.options, other_label: q.other_label, held: results };
       run.status = 'waiting';
       break;
     }
@@ -1052,7 +1079,7 @@ async function handleMessage(ctx: Ctx, body: Json) {
   if (run.pending) {
     // The recruiter wrote instead of answering or running the steps: everything waiting closes without a yes.
     if (run.pending.kind === 'ask' || run.pending.kind === 'send') {
-      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'send' ? 'Skipped: you wrote instead' : `Replied: ${text.slice(0, 200)}` });
+      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'send' ? 'Skipped: you wrote instead' : `Replied: ${cutText(text, 200)}` });
     } else {
       for (const c of run.pending.calls) setStep(run, c.id, { state: 'failed', detail: 'Not run: you wrote first' });
     }
@@ -1077,7 +1104,9 @@ async function handleStep(ctx: Ctx, body: Json) {
   const runId = typeof body.run_id === 'string' ? body.run_id : null;
   if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
   const raw = body.answer && typeof body.answer === 'object' ? (body.answer as Json) : null;
-  const answer = raw && typeof raw.yes === 'boolean' ? { yes: raw.yes, text: typeof raw.text === 'string' ? raw.text : null } : null;
+  const answer = raw && typeof raw.yes === 'boolean'
+    ? { yes: raw.yes, text: typeof raw.text === 'string' ? raw.text : null, choice: typeof raw.choice === 'number' && Number.isInteger(raw.choice) ? raw.choice : null }
+    : null;
   const run = await claimRun(ctx, runId, ['running', 'waiting']);
   if (!run) {
     const existing = await loadRun(ctx, runId);
@@ -1100,7 +1129,7 @@ async function handleStep(ctx: Ctx, body: Json) {
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
 async function handleNote(ctx: Ctx, body: Json) {
   const runId = typeof body.run_id === 'string' ? body.run_id : null;
-  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 300) : '';
+  const text = typeof body.text === 'string' ? cutText(body.text.trim(), 300) : '';
   if (!runId || !text) throw new Refusal('run_id and text are needed.', 400, 'BAD_REQUEST');
   const run = await loadRun(ctx, runId);
   const notes = (Array.isArray(run.context.notes) ? run.context.notes : []).filter((n): n is string => typeof n === 'string');
