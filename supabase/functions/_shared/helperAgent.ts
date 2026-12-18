@@ -429,7 +429,12 @@ export function usageLine(usage: Usage): string {
 // ---------- tools ----------
 
 const S = { type: 'string' } as const
-const SN = { type: ['string', 'null'] } as const
+/**
+ * An optional string. Never a nullable union (`['string', 'null']`): the API allows 16
+ * union-typed parameters across every tool and refuses the whole request past that
+ * (2026-12-18, the first live run of phase 2 failed on 19). Readers check `typeof`.
+ */
+const SN = { type: 'string' } as const
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]) {
   return {
@@ -446,7 +451,7 @@ export const AGENT_TOOLS = [
     'lookup_person',
     'Is this person already in Gio? Answers with their candidate record (id, contact details on file, the jobs they are in with stage and Gio Fit score) or exists=false. Look up by LinkedIn address or email; by candidate_id for someone already found.',
     { linkedin_url: SN, email: SN, name: SN, company: SN, candidate_id: SN },
-    ['linkedin_url', 'email', 'name', 'company', 'candidate_id'],
+    [],
   ),
   tool(
     'list_open_jobs',
@@ -483,13 +488,13 @@ export const AGENT_TOOLS = [
       stage_id: SN,
       permission_id: SN,
     },
-    ['who', 'candidate_id', 'target', 'job_id', 'stage_id', 'permission_id'],
+    ['who', 'target'],
   ),
   tool(
     'find_people',
     'Search for people with Gio Find. mode "job" with job_id searches for a job with the job\'s own criteria (title, its countries, must-have skills, seniority, years): always this when the search is for a job. mode "similar" looks for people like the person on the page (or like candidate_id). mode "prompt" from a description ("Senior Android engineers in Mexico, fintech"), only for a search that belongs to no job; name the countries in it. Makes a Find search in Gio and runs it: answers with the first rows (each with a key, a country and in_place; people already in Gio with a match score, then new people), the search\'s places, how many people are outside them, and the search\'s page. The panel shows the rows as a list the recruiter can save to a job. Takes a minute or two.',
     { mode: { type: 'string', enum: ['job', 'similar', 'prompt'] }, job_id: SN, prompt: SN, candidate_id: SN },
-    ['mode', 'job_id', 'prompt', 'candidate_id'],
+    ['mode'],
   ),
   tool(
     'pick_people',
@@ -497,15 +502,15 @@ export const AGENT_TOOLS = [
     {
       project_id: S,
       title: SN,
-      picks: { type: 'array', items: { type: 'object', properties: { key: S, why: SN }, required: ['key', 'why'], additionalProperties: false } },
+      picks: { type: 'array', items: { type: 'object', properties: { key: S, why: SN }, required: ['key'], additionalProperties: false } },
     },
-    ['project_id', 'title', 'picks'],
+    ['project_id', 'picks'],
   ),
   tool(
     'find_contact_details',
     'Find a candidate\'s email, title and work history from their LinkedIn (1 credit), or with phone=true their phone (up to 9 credits; it arrives a few minutes later). Spends the workspace\'s credits, so it always needs a permission_id from ask_user (permission "credits").',
     { candidate_id: S, phone: { type: 'boolean' }, permission_id: SN },
-    ['candidate_id', 'phone', 'permission_id'],
+    ['candidate_id', 'phone'],
   ),
   tool(
     'ask_user',
@@ -514,9 +519,9 @@ export const AGENT_TOOLS = [
       question: S,
       detail: SN,
       permission: { type: 'string', enum: ['add', 'credits', 'send', 'none'] },
-      count: { type: ['integer', 'null'] },
+      count: { type: 'integer' },
     },
-    ['question', 'detail', 'permission', 'count'],
+    ['question', 'permission'],
   ),
   // ---- browser tools: run by the extension in Gio's own working tab ----
   tool(
@@ -554,13 +559,13 @@ export const AGENT_TOOLS = [
     'send_connection',
     'Send a LinkedIn connection request, with a note, to the person whose profile is open in your working tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). The note is at most 200 characters, in the recruiter\'s voice, specific to the person and the job, no placeholders. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, skipped).',
     { note: S, permission_id: SN },
-    ['note', 'permission_id'],
+    ['note'],
   ),
   tool(
     'send_message',
     'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your working tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, in the recruiter\'s voice, no placeholders. Once per person per conversation.',
     { text: S, permission_id: SN },
-    ['text', 'permission_id'],
+    ['text'],
   ),
 ]
 

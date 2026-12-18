@@ -62,13 +62,17 @@ const job: AgentJob = {
 const names: Names = { person: 'Priya Raman', jobs: { 'job-1': 'Head of Design' } }
 
 describe('tools', () => {
-  it('are strict, with closed schemas and every property required', () => {
+  it('are strict, with closed schemas, required names that exist, and no union types (the API allows 16 in all)', () => {
     for (const t of AGENT_TOOLS) {
       expect(t.strict).toBe(true)
       const schema = t.input_schema as { additionalProperties: boolean; properties: Record<string, unknown>; required: string[] }
       expect(schema.additionalProperties).toBe(false)
-      expect([...schema.required].sort()).toEqual(Object.keys(schema.properties).sort())
+      for (const r of schema.required) expect(Object.keys(schema.properties)).toContain(r)
     }
+    // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
+    const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
+    expect(unions.length).toBe(0)
+    expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
       'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
@@ -295,7 +299,8 @@ describe('lists', () => {
     expect(stepDetail('find_people', { mode: 'job' }, { counts: { total: 12, gio: 3, outside: 9 } }, names)).toBe('12 people found, 3 already in Gio, 9 outside the places')
     const tool = AGENT_TOOLS.find((t) => t.name === 'find_people')!
     expect((tool.input_schema.properties as Record<string, { enum?: string[] }>).mode.enum).toEqual(['job', 'similar', 'prompt'])
-    expect(tool.input_schema.required).toContain('job_id')
+    expect(Object.keys(tool.input_schema.properties as object)).toContain('job_id')
+    expect(tool.input_schema.required).toEqual(['mode'])
     expect(listJobFrom({ id: 'job-1', title: 'Head of Design', job_code: 'VG-7K3P' })).toEqual({ id: 'job-1', title: 'Head of Design', job_code: 'VG-7K3P' })
     expect(listJobFrom({ title: 'no id' })).toBeNull()
     expect(placesFrom(['United States', 'Canada', 7, ''])).toEqual(['United States', 'Canada'])
