@@ -37,7 +37,7 @@ import {
   type PendingAsk,
   type Permission, listJobFrom, placesFrom,
   CONNECTS_PER_DAY, CONNECT_NOTE_MAX, MESSAGES_PER_DAY, OPENS_PER_HOUR, OPENS_PER_THREAD,
-  alreadySent, approvedText, browserResultsFrom, browserStepDetail, browserStepLabel, capFor, closePendingBlocks, isBrowserTool, isSendTool, openableUrl, pageKindOf, pageResultText, pendingView, resultFor, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom,
+  alreadySent, approvedText, browserResultsFrom, clipText, cutText, fixText, wellFormed, browserStepDetail, browserStepLabel, capFor, closePendingBlocks, isBrowserTool, isSendTool, openableUrl, pageKindOf, pageResultText, pendingView, resultFor, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom,
   type BrowserResult, type Pending,
 } from '../../../supabase/functions/_shared/helperAgent'
 
@@ -514,5 +514,38 @@ describe('outreach (phase 2b)', () => {
     expect(alreadySent(sent, 'https://www.linkedin.com/in/ana/', 'connect')).toBe(false)
     expect(alreadySent(undefined, 'https://www.linkedin.com/in/diego/', 'connect')).toBe(false)
     expect(alreadySent(sent, null, 'connect')).toBe(false)
+  })
+})
+
+describe('safe text (a half emoji ended a conversation, 2026-12-18)', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+  const text = 'VP of Marketing \u{1F680} | B2B SaaS \u{1F4C8}\u{1F1F2}\u{1F1FD} growth'
+
+  it('cuts on whole characters at every position', () => {
+    for (let n = 0; n <= text.length + 1; n += 1) {
+      const cut = cutText(text, n)
+      expect(lone.test(cut)).toBe(false)
+      expect(cut.length).toBeLessThanOrEqual(n)
+      expect(text.startsWith(cut)).toBe(true)
+      expect(lone.test(clipText(text, n))).toBe(false)
+    }
+  })
+
+  it('takes out half characters and keeps whole ones', () => {
+    expect(fixText('a\uD83D')).toBe('a')
+    expect(fixText('\uDE80b')).toBe('b')
+    expect(fixText('ok \u{1F680}')).toBe('ok \u{1F680}')
+    const deep = wellFormed({ a: 'x\uD83D', b: ['\uDE80y', 3, null], c: { d: 'fine \u{1F680}' } })
+    expect(deep).toEqual({ a: 'x', b: ['y', 3, null], c: { d: 'fine \u{1F680}' } })
+    expect(() => JSON.parse(JSON.stringify(deep))).not.toThrow()
+  })
+
+  it('a page cut in the middle of an emoji reads well formed', () => {
+    const big = ('Angela Hoidas \u{1F680} '.repeat(2000))
+    for (let room = 3000; room < 3030; room += 1) {
+      const r = { id: 'b1', ok: true, page: { url: 'https://www.linkedin.com/in/angela/', title: 'Angela', kind: 'profile' as const, text: big, elements: [], checkpoint: false, person: null }, error: null, code: null, note: null }
+      const out = pageResultText(r, null, room)
+      expect(lone.test(out)).toBe(false)
+    }
   })
 })

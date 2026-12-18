@@ -277,7 +277,7 @@ export function pageKindOf(url: string): PageKind {
 function pageStateFrom(v: unknown): PageState | null {
   if (!v || typeof v !== 'object') return null
   const p = v as Record<string, unknown>
-  const url = typeof p.url === 'string' ? p.url.slice(0, 600) : ''
+  const url = typeof p.url === 'string' ? cutText(p.url, 600) : ''
   if (!url) return null
   const kindRaw = typeof p.kind === 'string' ? (p.kind as PageKind) : pageKindOf(url)
   const elements: PageElement[] = []
@@ -285,16 +285,16 @@ function pageStateFrom(v: unknown): PageState | null {
     if (typeof e.ref !== 'number') continue
     elements.push({
       ref: e.ref,
-      role: typeof e.role === 'string' ? e.role.slice(0, 20) : 'element',
-      label: typeof e.label === 'string' ? e.label.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
-      href: typeof e.href === 'string' ? e.href.slice(0, 300) : null,
+      role: typeof e.role === 'string' ? cutText(e.role, 20) : 'element',
+      label: typeof e.label === 'string' ? cutText(e.label.replace(/\s+/g, ' ').trim(), 80) : '',
+      href: typeof e.href === 'string' ? cutText(e.href, 300) : null,
       write: e.write === true,
     })
     if (elements.length >= PAGE_ELEMENTS_MAX) break
   }
   return {
     url,
-    title: typeof p.title === 'string' ? p.title.slice(0, 200) : '',
+    title: typeof p.title === 'string' ? cutText(p.title, 200) : '',
     kind: PAGE_KINDS.includes(kindRaw) ? kindRaw : pageKindOf(url),
     text: typeof p.text === 'string' ? p.text : '',
     elements,
@@ -313,9 +313,9 @@ export function browserResultsFrom(raw: unknown): BrowserResult[] {
       id: r.id,
       ok: r.ok === true,
       page: pageStateFrom(r.page),
-      error: typeof r.error === 'string' ? r.error.slice(0, 300) : null,
-      code: typeof r.code === 'string' ? r.code.slice(0, 40) : null,
-      note: typeof r.note === 'string' ? r.note.slice(0, 200) : null,
+      error: typeof r.error === 'string' ? cutText(r.error, 300) : null,
+      code: typeof r.code === 'string' ? cutText(r.code, 40) : null,
+      note: typeof r.note === 'string' ? cutText(r.note, 200) : null,
     })
   }
   return out
@@ -354,7 +354,7 @@ export function pageResultText(result: BrowserResult, inGio: { id: string; name:
   const elementLines = page.elements.map((e) => `[${e.ref}] ${e.role} "${e.label}"${e.write ? ' (writes to someone: not clickable; use the send tools)' : ''}`)
   const elementsText = elementLines.join('\n')
   const textRoom = Math.max(1500, budget - elementsText.length)
-  const text = page.text.length > textRoom ? page.text.slice(0, textRoom) + '\n... [cut]' : page.text
+  const text = page.text.length > textRoom ? cutText(page.text, textRoom) + '\n... [cut]' : page.text
   if (text.trim()) lines.push('', 'TEXT', text)
   if (elementLines.length) lines.push('', `ELEMENTS (${elementLines.length}; click or type_text by ref)`, elementsText)
   return lines.join('\n')
@@ -364,7 +364,7 @@ export function pageResultText(result: BrowserResult, inGio: { id: string; name:
 export function closePendingBlocks(pending: Pending, text: string): HeldResult[] {
   if (pending.kind === 'ask') return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: repliedResult(text) }]
   if (pending.kind === 'send') {
-    return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: text.trim().slice(0, 1000), rule: 'The recruiter wrote instead of sending. Nothing was sent; follow what they wrote.' }) }]
+    return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: cutText(text.trim(), 1000), rule: 'The recruiter wrote instead of sending. Nothing was sent; follow what they wrote.' }) }]
   }
   return [
     ...pending.held,
@@ -731,13 +731,13 @@ export function capFor(name: string, usage: Usage, counts: { opensLastHour: numb
 export function sendTextFrom(action: SendAction, input: Record<string, unknown>): string {
   const raw = action === 'connect' ? input.note : input.text
   const text = typeof raw === 'string' ? raw.replace(/\r/g, '').trim() : ''
-  return text.slice(0, action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
+  return cutText(text, action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
 }
 
 /** The recruiter's own words from the card, within the same limits. */
 export function approvedText(action: SendAction, text: string | null, fallback: string): string {
   const t = typeof text === 'string' ? text.replace(/\r/g, '').trim() : ''
-  return (t || fallback).slice(0, action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
+  return cutText((t || fallback), action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX)
 }
 
 /** Has this conversation already written to this person this way? */
@@ -759,8 +759,8 @@ export interface AskInput {
 }
 
 export function askFromInput(input: Record<string, unknown>): AskInput {
-  const question = typeof input.question === 'string' ? input.question.trim().slice(0, 300) : ''
-  const detail = typeof input.detail === 'string' && input.detail.trim() ? input.detail.trim().slice(0, 600) : null
+  const question = typeof input.question === 'string' ? cutText(input.question.trim(), 300) : ''
+  const detail = typeof input.detail === 'string' && input.detail.trim() ? cutText(input.detail.trim(), 600) : null
   const permission = input.permission === 'add' || input.permission === 'credits' || input.permission === 'send' ? input.permission : 'none'
   const raw = typeof input.count === 'number' && Number.isFinite(input.count) ? Math.round(input.count) : null
   const count = permission === 'none' ? null : Math.min(50, Math.max(1, raw ?? 1))
@@ -774,7 +774,7 @@ export interface Answer {
 
 /** What the model reads back after the recruiter answered, and the permission a yes gives. */
 export function answerResult(ask: PendingAsk, answer: Answer, newId: string, at: string): { content: string; permission: Permission | null } {
-  const note = answer.text && answer.text.trim() ? answer.text.trim().slice(0, 500) : null
+  const note = answer.text && answer.text.trim() ? cutText(answer.text.trim(), 500) : null
   if (!answer.yes) {
     return { content: JSON.stringify({ answer: 'no', note, rule: 'A no is final for this: do not ask again.' }), permission: null }
   }
@@ -787,7 +787,7 @@ export function answerResult(ask: PendingAsk, answer: Answer, newId: string, at:
 export function repliedResult(text: string): string {
   return JSON.stringify({
     answer: 'replied',
-    note: text.trim().slice(0, 1000),
+    note: cutText(text.trim(), 1000),
     rule: 'The recruiter wrote this instead of answering yes or no. No permission was granted; if you still need a yes, ask again with ask_user.',
   })
 }
@@ -823,7 +823,7 @@ export const NOTES_MAX = 12
 export function noteLines(notes: string[]): string[] {
   const kept = notes.filter((n) => typeof n === 'string' && n.trim()).slice(-NOTES_MAX)
   if (!kept.length) return []
-  return ['SINCE YOUR LAST ANSWER (done by the recruiter in the panel, not by you):', ...kept.map((n) => `- ${n.trim().slice(0, 300)}`)]
+  return ['SINCE YOUR LAST ANSWER (done by the recruiter in the panel, not by you):', ...kept.map((n) => `- ${cutText(n.trim(), 300)}`)]
 }
 
 /** The recruiter's message as the model reads it: the page, what they did meanwhile, the tagged briefs, the words. */
@@ -845,9 +845,9 @@ export function goalMessage(goal: string): string {
 export function threadTitle(text: string, max = 60): string {
   const t = text.replace(/\s+/g, ' ').trim()
   if (t.length <= max) return t
-  const cut = t.slice(0, max)
+  const cut = cutText(t, max)
   const space = cut.lastIndexOf(' ')
-  return (space > 30 ? cut.slice(0, space) : cut) + '...'
+  return (space > 30 ? cutText(cut, space) : cut) + '...'
 }
 
 // ---------- words ----------
@@ -865,7 +865,7 @@ const refLabel = (names: Names, ref: unknown): string | null => (typeof ref === 
 
 function quoteShort(text: unknown, max = 60): string {
   const t = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
-  return t.length > max ? `"${t.slice(0, max - 1)}..."` : `"${t}"`
+  return t.length > max ? `"${cutText(t, max - 1)}..."` : `"${t}"`
 }
 
 /** The label of a browser step the panel shows while the extension works. */
@@ -958,7 +958,7 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return input.target === 'job' ? `Adding ${who(names, input)} to ${jobName(names, input.job_id)}` : `Adding ${who(names, input)} to the talent pool`
     case 'find_people':
       if (input.mode === 'job') return `Searching for ${jobName(names, input.job_id)}`
-      return input.mode === 'prompt' && typeof input.prompt === 'string' ? `Searching: ${input.prompt.slice(0, 80)}` : `Searching for people like ${names.person ?? 'this one'}`
+      return input.mode === 'prompt' && typeof input.prompt === 'string' ? `Searching: ${cutText(input.prompt, 80)}` : `Searching for people like ${names.person ?? 'this one'}`
     case 'pick_people':
       return 'Picking people'
     case 'find_contact_details':
@@ -1042,7 +1042,7 @@ export function lookupErrorWords(code: string | null | undefined, status: number
 const cleanStr = (v: unknown, max = 160): string | null => {
   if (typeof v !== 'string') return null
   const t = v.replace(/\s+/g, ' ').trim()
-  return t ? t.slice(0, max) : null
+  return t ? cutText(t, max) : null
 }
 
 /** The rows of a Find answer as the list card carries them. */
@@ -1092,8 +1092,42 @@ export function picksFrom(input: Record<string, unknown>, rows: ListRow[]): { ti
 
 // ---------- model output ----------
 
+// ---------- safe text ----------
+// A JavaScript string is UTF-16: an emoji is two code units. Cutting with slice() can
+// keep half of one, a lone surrogate, and both the Claude API and Postgres jsonb refuse
+// text holding one (2026-12-18: a LinkedIn profile with an emoji near the cut ended the
+// conversation and left it unsaved). Cut with cutText; wellFormed cleans anything else.
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/** The text with any half character taken out. */
+export function fixText(s: string): string {
+  return s.replace(LONE_SURROGATE, '')
+}
+
+/** At most `max` code units, never ending in half a character. */
+export function cutText(s: string, max: number): string {
+  if (s.length <= max) return s
+  let end = Math.max(0, max)
+  const last = s.charCodeAt(end - 1)
+  if (end > 0 && last >= 0xd800 && last <= 0xdbff) end -= 1
+  return s.slice(0, end)
+}
+
+/** A copy of any JSON-like value with every string well formed: run on whatever goes to the model or the database. */
+export function wellFormed<T>(value: T): T {
+  if (typeof value === 'string') return fixText(value) as unknown as T
+  if (Array.isArray(value)) return value.map((v) => wellFormed(v)) as unknown as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[fixText(k)] = wellFormed(v)
+    return out as T
+  }
+  return value
+}
+
 export function clipText(s: string, max = TOOL_RESULT_MAX): string {
-  return s.length > max ? s.slice(0, max) + '\n... [cut]' : s
+  return s.length > max ? cutText(s, max) + '\n... [cut]' : s
 }
 
 export function toolResultText(value: unknown, max = TOOL_RESULT_MAX): string {
@@ -1108,12 +1142,12 @@ export function toolResultText(value: unknown, max = TOOL_RESULT_MAX): string {
 /** Gio's answer: the text blocks of the last assistant turn. */
 export function reportFrom(content: unknown): string {
   if (!Array.isArray(content)) return ''
-  return content
+  const text = content
     .filter((b): b is { type: 'text'; text: string } => !!b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
     .map((b) => b.text.trim())
     .filter(Boolean)
     .join('\n\n')
-    .slice(0, 6000)
+  return cutText(text, 6000)
 }
 
 export function toolUses(content: unknown): Array<{ id: string; name: string; input: Record<string, unknown> }> {

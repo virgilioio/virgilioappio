@@ -41,7 +41,7 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage,
+  spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 
@@ -279,9 +279,10 @@ function markStopped(run: RunRecord) {
 async function saveRun(run: RunRecord, release = false) {
   const terminal = run.status === 'done' || run.status === 'stopped' || run.status === 'failed';
   // A Stop that landed meanwhile stands: a working stretch never writes over it.
+  // Every string is made well formed first: Postgres jsonb refuses half an emoji.
   let q = admin
     .from('helper_runs')
-    .update({
+    .update(wellFormed({
       status: run.status,
       context: { ...run.context, turns: run.turns },
       messages: run.messages,
@@ -293,11 +294,23 @@ async function saveRun(run: RunRecord, release = false) {
       error: run.error,
       finished_at: terminal ? (run.finished_at ?? nowIso()) : null,
       ...(release || terminal ? { working_until: null } : {}),
-    })
+    }))
     .eq('id', run.id);
   if (!terminal) q = q.neq('status', 'stopped');
   const { error } = await q;
-  if (error) console.error('[helper-agent] save failed:', error.message);
+  if (!error) return;
+  console.error('[helper-agent] save failed:', error.message);
+  // Never leave a conversation stuck as working: close it as failed, with words the panel shows.
+  run.status = 'failed';
+  run.pending = null;
+  run.error = 'Gio lost track of this conversation. Start a new one to go on.';
+  run.steps = run.steps.map((s) => (s.state === 'running' || s.state === 'waiting' ? { ...s, state: 'failed', detail: 'Stopped' } : s));
+  const fallback = await admin
+    .from('helper_runs')
+    .update({ status: 'failed', pending: null, error: run.error, finished_at: nowIso(), working_until: null })
+    .eq('id', run.id)
+    .neq('status', 'stopped');
+  if (fallback.error) console.error('[helper-agent] closing after a failed save failed too:', fallback.error.message);
 }
 
 const currentTurn = (run: RunRecord) => Math.max(1, run.turns.length);
@@ -606,9 +619,10 @@ async function askModel(client: Anthropic, system: string, messages: unknown[]) 
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: AGENT_EFFORT },
-    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+    // Page text can carry half an emoji; the API refuses the whole request over one.
+    system: [{ type: 'text', text: wellFormed(system), cache_control: { type: 'ephemeral' } }],
     tools,
-    messages: withCacheMark(messages),
+    messages: withCacheMark(wellFormed(messages)),
   };
   return await client.beta.messages.create(params);
 }
