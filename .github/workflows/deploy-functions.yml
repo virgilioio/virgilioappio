@@ -1,0 +1,119 @@
+name: Deploy Edge Functions
+
+# Deploys Supabase Edge Functions to the Gio ATS project (etrxjxstjfcozdjumfsj)
+# on every push to main that touches them: the functions whose own files
+# changed, every function that bundles a changed _shared file, and the
+# functions whose [functions.<name>] block in supabase/config.toml changed
+# (scripts/changed-functions.mjs decides). Run it by hand to deploy a named
+# list, or "all". Needs the repository secret SUPABASE_ACCESS_TOKEN (a Supabase
+# personal access token; Allan adds it in GitHub, never in a chat).
+# verify_jwt follows supabase/config.toml. See HANDOFF.md, 2026-12-18.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'supabase/config.toml'
+      - 'scripts/changed-functions.mjs'
+      - '.github/workflows/deploy-functions.yml'
+  workflow_dispatch:
+    inputs:
+      functions:
+        description: 'Functions to deploy, separated by commas or spaces, or "all"'
+        required: true
+        default: 'all'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-functions
+  cancel-in-progress: false
+
+env:
+  SUPABASE_PROJECT_REF: etrxjxstjfcozdjumfsj
+  SUPABASE_CLI_VERSION: 3.7.0
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Decide which functions
+        id: which
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          ASKED: ${{ github.event.inputs.functions }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            list=$(node scripts/changed-functions.mjs --list "$ASKED")
+          else
+            base="$BEFORE"
+            if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              base=$(git rev-parse "$AFTER~1")
+            fi
+            list=$(node scripts/changed-functions.mjs "$base" "$AFTER")
+          fi
+          count=$(printf '%s\n' "$list" | grep -c . || true)
+          echo "Functions to deploy ($count):"
+          printf '%s\n' "$list" | sed 's/^/  /'
+          {
+            echo "count=$count"
+            echo "list<<EOF_LIST"
+            printf '%s\n' "$list"
+            echo "EOF_LIST"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check the access token
+        if: steps.which.outputs.count != '0'
+        env:
+          TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::The repository secret SUPABASE_ACCESS_TOKEN is not set. Add a Supabase personal access token under Settings > Secrets and variables > Actions, then run this workflow again."
+            exit 1
+          fi
+
+      - name: Deploy
+        if: steps.which.outputs.count != '0'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          LIST: ${{ steps.which.outputs.list }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          npx --yes "supabase@${SUPABASE_CLI_VERSION}" functions deploy $LIST \
+            --remote="$SUPABASE_PROJECT_REF" \
+            --use-api \
+            --import-map supabase/functions/deno.json \
+            --jobs 2 \
+            --yes
+
+      - name: Live versions
+        if: steps.which.outputs.count != '0'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          LIST: ${{ steps.which.outputs.list }}
+        run: |
+          set -euo pipefail
+          npx --yes "supabase@${SUPABASE_CLI_VERSION}" functions list --remote="$SUPABASE_PROJECT_REF" --output-format json > /tmp/functions.json || { echo "Could not list the functions"; exit 0; }
+          node -e '
+            const list = JSON.parse(require("fs").readFileSync("/tmp/functions.json", "utf8"));
+            const rows = Array.isArray(list) ? list : (list.functions ?? list.data ?? []);
+            const want = new Set(process.env.LIST.split(/\s+/).filter(Boolean));
+            for (const f of rows) if (want.has(f.slug ?? f.name)) console.log(`${f.slug ?? f.name}: version ${f.version}, verify_jwt ${f.verify_jwt}`);
+          '
