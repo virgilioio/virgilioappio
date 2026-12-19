@@ -149,6 +149,25 @@ export interface TurnJob {
   id: string
   title: string
   job_code: string | null
+  /** A Find search tagged with @ (2026-12-19); a job when left out. */
+  kind?: 'search'
+}
+
+/** A Find search a message tagged, as chrome-extension-api's find_open reads it. */
+export interface TaggedSearch {
+  project_id: string
+  name: string
+  job: { id: string; title: string; job_code: string | null } | null
+  places: string[]
+}
+
+/** What the model reads about a tagged search: which it is and how to go on with it. */
+export function searchBrief(s: TaggedSearch): string {
+  const lines = [`"${cutText(s.name, 120)}" (project_id ${s.project_id})`]
+  lines.push(s.job ? `For the job ${s.job.title}${s.job.job_code ? ` (${s.job.job_code})` : ''}, job_id ${s.job.id}.` : 'Filed under no job.')
+  if (s.places.length) lines.push(`Places: ${s.places.join(', ')}.`)
+  lines.push('To show its people again or look for more, call continue_search with this project_id; never find_people for it. To file it under a job, link_search after continue_search.')
+  return lines.join('\n')
 }
 
 /** One message from the recruiter and Gio's reply to it. */
@@ -654,6 +673,13 @@ export const AGENT_TOOLS = [
     ['project_id', 'job_id'],
   ),
   tool(
+    'continue_search',
+    'Run a Find search that already exists again and show its people as a list card: a search tagged with @ in a message, or one an earlier list card in this conversation came from. Gio Find looks again with the search\'s own criteria, so new people come in beside those already found; the search stays the same one in Gio. Answers like find_people (rows with keys, places, counts, the search\'s page). Never find_people for a search that exists. Takes a minute or two.',
+    { project_id: S },
+    ['project_id'],
+    false,
+  ),
+  tool(
     'linkedin_search',
     'Build the address of a LinkedIn people search with its filters set, instead of typing in the search bar and clicking through panels. keywords takes LinkedIn\'s Boolean (AND, OR, NOT in capitals, "quoted phrases", parentheses); title, company and school are the All filters keyword boxes. network: 1st, 2nd, 3rd. locations, current_companies, past_companies, industries and schools by name: names the workspace already looked up go into the address; the rest come back under needs, for you to set on the page once (the answer says how). Then open_page with url.',
     {
@@ -823,6 +849,7 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- Act, do not narrate. Call tools; keep text for your answer. Use the context below before calling tools that would only repeat it.',
     '- Each message starts with PAGE NOW: what is in front of the recruiter at that moment (a LinkedIn profile, a search, nothing). "them", "this person", "her" mean the person on that page unless the recruiter says otherwise. The CONTEXT block below describes the latest page.',
     '- A message may tag jobs with @: their briefs come with the message (details, plan with stage ids, who is in each stage, team). Use them; do not call job_brief again for a tagged job.',
+    '- A message may also tag a Find search with @ (TAGGED SEARCH): the recruiter wants to go on with that search. continue_search with its project_id shows its people again with anyone new; never start a new find_people for it. A search you ran earlier in this conversation is continued the same way.',
     '- Pick the right job on evidence: the person\'s title, skills and place against each job\'s must-haves, place and years. When two jobs fit, say which and why; when none fits, say so and add nobody.',
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
     '- Where to search: you choose. Gio Find (find_people) searches Gio\'s own records and its people data by title, skills, seniority and place; it cannot filter by current or past employer, school or connection. LinkedIn (people search, or Recruiter when the recruiter uses it) filters by everything LinkedIn shows: current and past company, network, school, location. Requests that name employers ("SDRs at Deel, Rippling and similar"), the recruiter\'s network, or LinkedIn go to LinkedIn; a role, place and skills with no names go to Gio Find. When both would work, say in the plan which you chose and why; ask with options only when the choice changes the result.',
@@ -1069,11 +1096,12 @@ export function noteLines(notes: string[]): string[] {
 }
 
 /** The recruiter's message as the model reads it: the page, what they did meanwhile, the tagged briefs, the words. */
-export function userMessage(text: string, page: PageNow | null, briefs: string[], notes: string[] = []): string {
+export function userMessage(text: string, page: PageNow | null, briefs: string[], notes: string[] = [], searches: string[] = []): string {
   const parts: string[] = [pageNote(page)]
   const since = noteLines(notes)
   if (since.length) parts.push('', ...since)
   for (const b of briefs) parts.push('', 'TAGGED JOB BRIEF', b)
+  for (const b of searches) parts.push('', 'TAGGED SEARCH', b)
   parts.push('', `MESSAGE: ${text.trim()}`)
   return parts.join('\n')
 }
@@ -1222,6 +1250,8 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return `Remembering LinkedIn's number for ${typeof input.name === 'string' && input.name.trim() ? cutText(input.name.trim(), 60) : 'a filter'}`
     case 'link_search':
       return `Filing the search under ${jobName(names, input.job_id)}`
+    case 'continue_search':
+      return 'Running the search again'
     case 'find_contact_details':
       return input.phone === true ? 'Finding a phone' : 'Finding contact details'
     case 'ask_user':
@@ -1823,6 +1853,13 @@ export function stepDetail(name: string, input: Record<string, unknown>, data: R
       return data.remembered === true ? 'Remembered for the workspace' : typeof data.error === 'string' ? data.error : null
     case 'link_search':
       return data.linked === true ? 'Filed under the job' : typeof data.error === 'string' ? data.error : null
+    case 'continue_search': {
+      if (typeof data.error === 'string') return data.error
+      const counts = (data.counts ?? {}) as { total?: number; gio?: number }
+      const total = typeof counts.total === 'number' ? counts.total : 0
+      if (!total) return 'Nobody found'
+      return typeof counts.gio === 'number' && counts.gio ? `${total} people found, ${counts.gio} already in Gio` : `${total} people found`
+    }
     case 'find_contact_details': {
       if (data.found === true) return input.phone === true ? 'Looking for a phone; it arrives in a few minutes' : 'Contact details found'
       return typeof data.error === 'string' ? data.error : 'Nothing found'

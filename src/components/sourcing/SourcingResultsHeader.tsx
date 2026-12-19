@@ -17,6 +17,7 @@ import { CreateJobFromProjectDialog } from './CreateJobFromProjectDialog'
 import { RoleInterpretationDrawer } from './RoleInterpretationDrawer'
 import { SourcingProject } from '@/types/sourcing'
 import { cn } from '@/lib/utils'
+import { helperConversationsText, useHelperConversations } from '@/hooks/useHelperConversations'
 
 interface SourcingResultsHeaderProps {
   project: SourcingProject
@@ -48,6 +49,9 @@ export function SourcingResultsHeader({
   // When the search last ran; older projects fall back to their last edit.
   const ranAt = project.last_search_at || project.updated_at
   const refreshedAt = ranAt ? formatDistanceToNow(new Date(ranAt), { addSuffix: true }) : null
+  const { data: helperCount } = useHelperConversations(project.id)
+  const helperText = helperConversationsText(helperCount)
+  const meta = [refreshedAt ? `Searched ${refreshedAt}` : null, helperText].filter(Boolean).join(' \u00b7 ')
 
   return (
     <>
@@ -55,7 +59,7 @@ export function SourcingResultsHeader({
         {/* Left: the search's name (pick another under My searches) */}
         <div className="min-w-0 flex-1">
           <div className="truncate font-poppins text-[14px] font-semibold tracking-[-0.01em] text-text-primary">{project.name}</div>
-          {refreshedAt && <div className="truncate font-inter text-[11.5px] leading-tight text-text-tertiary">Searched {refreshedAt}</div>}
+          {meta && <div className="truncate font-inter text-[11.5px] leading-tight text-text-tertiary" data-helper-count={helperCount ?? undefined}>{meta}</div>}
         </div>
 
         {/* Right: status + actions */}

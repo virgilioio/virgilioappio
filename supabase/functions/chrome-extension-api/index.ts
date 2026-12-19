@@ -904,6 +904,57 @@ async function handleFindLink(ctx: Ctx, body: Json) {
   };
 }
 
+/**
+ * The Find searches the caller may open, newest first (2026-12-19): the side panel's "@"
+ * picker lists them so a conversation can continue one. Read under the caller's rights,
+ * so the Find page's own rules decide (their own, shared ones, the talent pool).
+ */
+async function handleSearches(ctx: Ctx) {
+  const { data, error } = await ctx.user
+    .from('sourcing_projects')
+    .select('id, name, job_id, created_by, updated_at, jobs ( title, job_code )')
+    .eq('status', 'active')
+    .order('updated_at', { ascending: false })
+    .limit(30);
+  if (error) {
+    console.error('[chrome-extension-api] searches:', error.message);
+    throw new Refusal('Gio could not list your searches.', 500, 'FAILED');
+  }
+  // deno-lint-ignore no-explicit-any
+  const rows = (data ?? []) as any[];
+  return {
+    searches: rows.map((p) => ({
+      id: p.id,
+      name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Find search',
+      job: p.job_id ? { id: p.job_id, title: p.jobs?.title ?? null, job_code: p.jobs?.job_code ?? null } : null,
+      mine: p.created_by === ctx.caller.userId,
+      updated_at: p.updated_at,
+    })),
+  };
+}
+
+/** One Find search the caller may open, to continue it from a conversation (2026-12-19). */
+async function handleFindOpen(ctx: Ctx, body: Json) {
+  const projectId = typeof body.project_id === 'string' ? body.project_id : null;
+  if (!projectId) throw new Refusal('project_id is needed.', 400, 'BAD_REQUEST');
+  const { data } = await ctx.user
+    .from('sourcing_projects')
+    .select('id, name, job_id, status, search_criteria, jobs ( title, job_code )')
+    .eq('id', projectId)
+    .maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  const p = data as any;
+  if (!p || p.status !== 'active') throw new Refusal('This search is not one you can open. It may have been archived or removed on the Find page.', 404, 'NOT_FOUND');
+  return {
+    project_id: p.id,
+    name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Find search',
+    url: `/find/${p.id}`,
+    criteria: p.search_criteria ?? null,
+    job: p.job_id ? { id: p.job_id, title: p.jobs?.title ?? 'the job', job_code: p.jobs?.job_code ?? null } : null,
+    places: placesOf(p.search_criteria),
+  };
+}
+
 // ---------- router ----------
 
 serve(async (req) => {
@@ -953,6 +1004,8 @@ serve(async (req) => {
       case 'find_create': return json(await handleFindCreate(ctx, body));
       case 'find_run': return json(await handleFindRun(ctx, body));
       case 'find_link': return json(await handleFindLink(ctx, body));
+      case 'find_open': return json(await handleFindOpen(ctx, body));
+      case 'searches': return json(await handleSearches(ctx));
       default:
         return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
     }

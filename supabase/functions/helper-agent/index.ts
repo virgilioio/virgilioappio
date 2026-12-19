@@ -42,7 +42,7 @@ import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, inGioMatchesFrom, inGioSummary, markInGio, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
-  type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
+  type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type TaggedSearch, type Usage, searchBrief,
 } from "../_shared/helperAgent.ts";
 import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
 
@@ -253,9 +253,25 @@ const RUN_COLUMNS = 'id, tenant_id, user_id, goal, status, context, messages, st
 const ALL_STATUSES = ['running', 'waiting', 'done', 'stopped', 'failed'];
 
 async function loadRun(ctx: Ctx, runId: string): Promise<RunRecord> {
-  const { data } = await admin.from('helper_runs').select(RUN_COLUMNS).eq('id', runId).eq('user_id', ctx.caller.userId).maybeSingle();
+  const { data } = await admin.from('helper_runs').select(`${RUN_COLUMNS}, removed_at`).eq('id', runId).eq('user_id', ctx.caller.userId).maybeSingle();
   if (!data) throw new Refusal('This conversation is not one of yours.', 404, 'NOT_FOUND');
+  if ((data as Json).removed_at) throw new Refusal('This conversation was deleted.', 404, 'REMOVED');
   return recordFrom(data as Json);
+}
+
+/**
+ * Keeps which Find searches a conversation made, continued or filed (2026-12-19): many
+ * conversations to one search, so deleting a conversation never touches its searches.
+ * A link that can't be written is logged and the conversation goes on.
+ */
+async function linkProject(run: RunRecord, projectId: unknown, how: 'made' | 'continued' | 'filed') {
+  if (typeof projectId !== 'string' || !/^[0-9a-f-]{36}$/i.test(projectId) || !run.id) return;
+  const at = nowIso();
+  const { data: existing } = await admin.from('helper_run_projects').select('how').eq('run_id', run.id).eq('project_id', projectId).maybeSingle();
+  const { error } = existing
+    ? await admin.from('helper_run_projects').update({ last_at: at }).eq('run_id', run.id).eq('project_id', projectId)
+    : await admin.from('helper_run_projects').insert({ run_id: run.id, project_id: projectId, tenant_id: run.tenant_id, user_id: run.user_id, how, first_at: at, last_at: at });
+  if (error) console.error('[helper-agent] search link failed:', error.message);
 }
 
 /**
@@ -273,6 +289,7 @@ async function claimRun(ctx: Ctx, runId: string, statuses: string[]): Promise<Ru
       .update({ working_until: until })
       .eq('id', runId)
       .eq('user_id', ctx.caller.userId)
+      .is('removed_at', null)
       .in('status', statuses);
     q = lease === 'free' ? q.is('working_until', null) : q.lt('working_until', nowIso());
     const { data, error } = await q.select(RUN_COLUMNS);
@@ -411,6 +428,31 @@ async function taggedJobs(ctx: Ctx, run: RunRecord, ids: unknown, names: Names):
     run.context = { ...run.context, jobs: [...merged.values()] };
   }
   return { briefs, jobs };
+}
+
+/**
+ * The Find searches a message tagged with @ (2026-12-19): each read under the recruiter's
+ * own rights, linked to the conversation, its brief for the model and a chip on the turn.
+ */
+async function taggedSearches(ctx: Ctx, run: RunRecord, ids: unknown, names: Names): Promise<{ briefs: string[]; chips: TurnJob[]; ids: string[] }> {
+  const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string').slice(0, BRIEF_TAGS_PER_MESSAGE);
+  const briefs: string[] = [];
+  const chips: TurnJob[] = [];
+  const found: string[] = [];
+  for (const id of list) {
+    const r = await callApi(ctx, 'find_open', { project_id: id });
+    if (!r.ok) {
+      briefs.push(`The tagged search ${id} is not one the recruiter can open (it may have been archived or removed on the Find page).`);
+      continue;
+    }
+    const job = listJobFrom(r.data.job);
+    if (job) names.jobs[job.id] = job.title;
+    const search: TaggedSearch = { project_id: id, name: String(r.data.name ?? 'Find search'), job, places: placesFrom(r.data.places) };
+    chips.push({ id, title: search.name, job_code: null, kind: 'search' });
+    briefs.push(searchBrief(search));
+    found.push(id);
+  }
+  return { briefs, chips, ids: found };
 }
 
 // ---------- tools ----------
@@ -594,6 +636,7 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       if (!created.ok) return { data: created.data, error: true };
       const job = listJobFrom(created.data.job);
       if (job) names.jobs[job.id] = job.title;
+      await linkProject(run, created.data.project_id, 'made');
       const ran = await callApi(ctx, 'find_run', { project_id: created.data.project_id }, 145_000);
       if (!ran.ok) return { data: { ...ran.data, url: created.data.url }, error: true };
       const rows = listRowsFrom(ran.data.rows);
@@ -611,6 +654,32 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
         places,
       };
       return { data: { project_id: list.project_id, name: list.name, url: list.url, job, places, criteria: created.data.criteria, counts, rows }, error: false, list };
+    }
+    case 'continue_search': {
+      const projectId = typeof input.project_id === 'string' ? input.project_id : null;
+      if (!projectId) return { data: { error: 'project_id is needed.' }, error: true };
+      const opened = await callApi(ctx, 'find_open', { project_id: projectId });
+      if (!opened.ok) return { data: opened.data, error: true };
+      const job = listJobFrom(opened.data.job);
+      if (job) names.jobs[job.id] = job.title;
+      await linkProject(run, projectId, 'continued');
+      const ran = await callApi(ctx, 'find_run', { project_id: projectId }, 145_000);
+      if (!ran.ok) return { data: { ...ran.data, url: opened.data.url }, error: true };
+      const rows = listRowsFrom(ran.data.rows);
+      const counts = { gio: 0, pdl: 0, apollo: 0, total: 0, outside: 0, ...((ran.data.counts ?? {}) as Partial<ListData['counts']>) };
+      const places = placesFrom(ran.data.places ?? opened.data.places);
+      const list: ListData = {
+        project_id: projectId,
+        name: String(opened.data.name ?? 'Find search'),
+        url: String(opened.data.url ?? `/find/${projectId}`),
+        counts,
+        rows,
+        title: null,
+        picks: null,
+        job,
+        places,
+      };
+      return { data: { project_id: list.project_id, name: list.name, url: list.url, job, places, criteria: opened.data.criteria, counts, rows }, error: false, list };
     }
     case 'pick_people': {
       const projectId = typeof input.project_id === 'string' ? input.project_id : null;
@@ -670,6 +739,7 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       }
       const r = await callApi(ctx, 'find_link', { project_id: projectId, job_id: input.job_id });
       if (!r.ok) return { data: r.data, error: true };
+      await linkProject(run, projectId, 'filed');
       const job = listJobFrom(r.data.job);
       if (job) names.jobs[job.id] = job.title;
       setStep(run, step.id, { data: { ...step.data, job } });
@@ -1269,7 +1339,8 @@ async function handleStart(ctx: Ctx, body: Json) {
   await applyPage(ctx, draft, (body.context ?? null) as Json | null);
   const names = namesFor(draft);
   const { briefs, jobs } = await taggedJobs(ctx, draft, body.jobs, names);
-  draft.turns = [{ n: 1, text, jobs, at, reply: null }];
+  const tagged = await taggedSearches(ctx, draft, body.searches, names);
+  draft.turns = [{ n: 1, text, jobs: [...jobs, ...tagged.chips], at, reply: null }];
   const { data, error } = await admin
     .from('helper_runs')
     .insert({
@@ -1277,7 +1348,7 @@ async function handleStart(ctx: Ctx, body: Json) {
       user_id: ctx.caller.userId,
       goal: text,
       context: { ...draft.context, turns: draft.turns },
-      messages: [{ role: 'user', content: [{ type: 'text', text: userMessage(text, pageNow(draft), briefs) }] }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: userMessage(text, pageNow(draft), briefs, [], tagged.briefs) }] }],
       working_until: new Date(Date.now() + LEASE_MS).toISOString(),
     })
     .select(RUN_COLUMNS)
@@ -1286,7 +1357,9 @@ async function handleStart(ctx: Ctx, body: Json) {
     console.error('[helper-agent] insert failed:', error?.message);
     throw new Refusal('Gio could not start. Try again.', 500, 'FAILED');
   }
-  return await agentStep(ctx, recordFrom(data as Json), null);
+  const started = recordFrom(data as Json);
+  for (const id of tagged.ids) await linkProject(started, id, 'continued');
+  return await agentStep(ctx, started, null);
 }
 
 async function handleMessage(ctx: Ctx, body: Json) {
@@ -1317,10 +1390,12 @@ async function handleMessage(ctx: Ctx, body: Json) {
   await applyPage(ctx, run, (body.context ?? null) as Json | null);
   const names = namesFor(run);
   const { briefs, jobs } = await taggedJobs(ctx, run, body.jobs, names);
+  const tagged = await taggedSearches(ctx, run, body.searches, names);
+  for (const id of tagged.ids) await linkProject(run, id, 'continued');
   const notes = (Array.isArray(run.context.notes) ? run.context.notes : []).filter((n): n is string => typeof n === 'string');
   run.context = { ...run.context, notes: [] };
-  run.turns = [...run.turns, { n: run.turns.length + 1, text, jobs, at, reply: null }];
-  run.messages = [...run.messages, { role: 'user', content: [...head, { type: 'text', text: userMessage(text, pageNow(run), briefs, notes) }] }];
+  run.turns = [...run.turns, { n: run.turns.length + 1, text, jobs: [...jobs, ...tagged.chips], at, reply: null }];
+  run.messages = [...run.messages, { role: 'user', content: [...head, { type: 'text', text: userMessage(text, pageNow(run), briefs, notes, tagged.briefs) }] }];
   run.status = 'running';
   run.error = null;
   run.finished_at = null;
@@ -1427,6 +1502,7 @@ async function handleList(ctx: Ctx) {
       .from('helper_runs')
       .select(RUN_COLUMNS)
       .eq('user_id', ctx.caller.userId)
+      .is('removed_at', null)
       .gte('created_at', since)
       .order('updated_at', { ascending: false })
       .limit(30),
@@ -1435,6 +1511,52 @@ async function handleList(ctx: Ctx) {
   const threads = ((data ?? []) as Json[]).map((r) => recordFrom(r)).map((r) => threadSummary({ ...r, turns: r.turns }));
   const used = typeof today === 'number' ? today : 0;
   return { threads, left: Math.max(0, RUNS_PER_DAY - used) };
+}
+
+/**
+ * Deletes a conversation from the panel (2026-12-19): hidden from the list and refused
+ * from then on, with Undo (restore). Nothing is erased, and the searches it made or
+ * continued stay in Gio Find. A conversation still working stops first.
+ */
+async function handleRemove(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
+  await admin
+    .from('helper_runs')
+    .update({ status: 'stopped', pending: null, finished_at: nowIso() })
+    .eq('id', runId)
+    .eq('user_id', ctx.caller.userId)
+    .in('status', ['running', 'waiting']);
+  const { data, error } = await admin
+    .from('helper_runs')
+    .update({ removed_at: nowIso() })
+    .eq('id', runId)
+    .eq('user_id', ctx.caller.userId)
+    .select('id')
+    .maybeSingle();
+  if (error) console.error('[helper-agent] remove failed:', error.message);
+  if (!data) throw new Refusal('This conversation is not one of yours.', 404, 'NOT_FOUND');
+  return { removed: true };
+}
+
+async function handleRestore(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
+  const { data, error } = await admin
+    .from('helper_runs')
+    .update({ removed_at: null })
+    .eq('id', runId)
+    .eq('user_id', ctx.caller.userId)
+    .select(RUN_COLUMNS)
+    .maybeSingle();
+  if (error) console.error('[helper-agent] restore failed:', error.message);
+  if (!data) throw new Refusal('This conversation is not one of yours.', 404, 'NOT_FOUND');
+  const run = recordFrom(data as Json);
+  if (run.status === 'stopped' && run.steps.some((s) => s.state === 'running' || s.state === 'waiting')) {
+    markStopped(run);
+    await admin.from('helper_runs').update({ steps: run.steps, working_until: null }).eq('id', run.id).eq('status', 'stopped');
+  }
+  return { run: viewOf(run), thread: threadSummary({ ...run, turns: run.turns }) };
 }
 
 // ---------- router ----------
@@ -1481,6 +1603,8 @@ serve(async (req) => {
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));
       case 'list': return json(await handleList(ctx));
+      case 'remove': return json(await handleRemove(ctx, body));
+      case 'restore': return json(await handleRestore(ctx, body));
       default:
         return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
     }

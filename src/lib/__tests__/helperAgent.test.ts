@@ -55,6 +55,7 @@ import {
   spendPermission,
   stepDetail,
   stepLabel,
+  searchBrief,
   threadSummary,
   threadTitle,
   toolResultText,
@@ -100,14 +101,14 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -957,6 +958,37 @@ describe('saving people in full (2026-12-18)', () => {
       const empty = pageListFrom({ people: [] }, 'page_9', null, null)
       expect((collectResultFor(empty, { people: [], pages: 0, stopped: null }, 3) as { next: string }).next).toContain('list_people')
       expect((collectResultFor(empty, { people: [], pages: 1, stopped: null }, 3) as { next: string }).next).toContain('Loosen')
+    })
+  })
+
+  describe('conversations continue Find searches (2026-12-19)', () => {
+    const names = { person: 'Priya Raman', jobs: {} }
+    it('offers continue_search as a tool outside the strict budget', () => {
+      const t = AGENT_TOOLS.find((x) => x.name === 'continue_search')
+      expect(t).toBeTruthy()
+      expect(t?.strict).toBe(false)
+      expect(t?.input_schema.required).toEqual(['project_id'])
+    })
+    it('tells the model how to go on with a tagged search', () => {
+      const b = searchBrief({ project_id: 'p1', name: 'SDRs in Mexico', job: { id: 'j1', title: 'SDR', job_code: 'VG-7K3P' }, places: ['Mexico'] })
+      expect(b).toContain('project_id p1')
+      expect(b).toContain('VG-7K3P')
+      expect(b).toContain('continue_search')
+      expect(searchBrief({ project_id: 'p2', name: 'Designers', job: null, places: [] })).toContain('Filed under no job')
+    })
+    it('puts tagged searches in the message under their own header', () => {
+      const m = userMessage('more like these', null, [], [], ['"SDRs" (project_id p1)'])
+      expect(m).toContain('TAGGED SEARCH')
+      expect(m).not.toContain('TAGGED JOB BRIEF')
+      expect(m.indexOf('TAGGED SEARCH')).toBeLessThan(m.indexOf('MESSAGE:'))
+    })
+    it('names the step in words and counts what came in', () => {
+      expect(stepLabel('continue_search', { project_id: 'p1' }, names)).toBe('Running the search again')
+      expect(stepDetail('continue_search', { project_id: 'p1' }, { counts: { total: 12, gio: 3 } }, names)).toBe('12 people found, 3 already in Gio')
+      expect(stepDetail('continue_search', { project_id: 'p1' }, { error: 'This search is not one you can open.' }, names)).toBe('This search is not one you can open.')
+    })
+    it('the prompt says never to start a new search for a tagged one', () => {
+      expect(agentSystemPrompt({ goal: '', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-19', userName: null })).toContain('TAGGED SEARCH')
     })
   })
 })
