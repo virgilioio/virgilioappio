@@ -41,7 +41,7 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  cutText, FREE_ADDS, OPENS_PER_HOUR, OPENS_PER_THREAD, SAVE_PER_CALL, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
@@ -769,6 +769,7 @@ function setReply(run: RunRecord, text: string) {
 /** The counts the caps read, once per stretch; a missing function reads as 0 (the migration not applied yet). */
 interface Counts {
   opensLastHour: number;
+  opensToday: number;
   connectsToday: number;
   messagesToday: number;
 }
@@ -782,13 +783,28 @@ async function countOf(fn: string, args: Json): Promise<number> {
   return typeof data === 'number' ? data : 0;
 }
 
+/** Profiles the person's conversations opened in the last 24 hours (OPENS_PER_DAY, 2026-12-19): conversations touched since, whole. */
+async function opensToday(userId: string): Promise<number> {
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const { data, error } = await admin.from('helper_runs').select('usage').eq('user_id', userId).gte('updated_at', since).limit(500);
+  if (error) {
+    console.error('[helper-agent] daily opens read failed:', error.message);
+    return 0;
+  }
+  return (data ?? []).reduce((sum, r) => {
+    const n = Number((r as { usage?: { opens?: unknown } }).usage?.opens ?? 0);
+    return sum + (Number.isFinite(n) ? n : 0);
+  }, 0);
+}
+
 async function readCounts(ctx: Ctx): Promise<Counts> {
-  const [opensLastHour, connectsToday, messagesToday] = await Promise.all([
+  const [opensLastHour, today, connectsToday, messagesToday] = await Promise.all([
     countOf('helper_opens_last_hour', { _user: ctx.caller.userId }),
+    opensToday(ctx.caller.userId),
     countOf('helper_outreach_today', { _user: ctx.caller.userId, _action: 'connect' }),
     countOf('helper_outreach_today', { _user: ctx.caller.userId, _action: 'message' }),
   ]);
-  return { opensLastHour, connectsToday, messagesToday };
+  return { opensLastHour, opensToday: Math.max(today, opensLastHour), connectsToday, messagesToday };
 }
 
 const sendActionOf = (name: string): SendAction => (name === 'send_message' ? 'message' : 'connect');
@@ -903,6 +919,31 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
       const added = savedNow.length ? { count: savedNow.length, names: savedNow.map((o) => o.name).slice(0, 25), label: target?.kind === 'job' ? label : 'Talent pool', job_id: target?.kind === 'job' && typeof target.job_id === 'string' ? target.job_id : null } : undefined;
       setStep(run, call.id, { state: failed ? 'failed' : 'done', detail: failed ? (result.error ?? 'Did not go through') : saveSummary(outcomes, label), ...(added ? { added } : {}) });
       const content = failed ? pageResultText(result, null) : JSON.stringify(saveResultFor(outcomes, later, limited, label));
+      blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(failed ? { is_error: true } : {}) });
+      continue;
+    }
+    if (call.name === 'collect_search') {
+      const collected = result.ok ? collectedFrom(result.note) : { people: [], pages: 0, stopped: null };
+      const url = typeof call.input.url === 'string' ? call.input.url : null;
+      const jobId = typeof call.input.job_id === 'string' ? call.input.job_id : null;
+      const known = jobId ? ((Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string; job_code?: string | null }>).find((j) => j.id === jobId) : null;
+      const job = jobId && (known || namesFor(run).jobs[jobId]) ? { id: jobId, title: known?.title ?? namesFor(run).jobs[jobId], job_code: known?.job_code ?? null } : null;
+      const list = pageListFrom({ title: call.input.title ?? 'People from LinkedIn', filters: call.input.filters ?? null, people: collected.people }, `page_${newId().slice(0, 8)}`, url, job);
+      const asked = typeof call.input.pages === 'number' ? call.input.pages : 1;
+      if (url) {
+        const kept = (Array.isArray(run.context.li_urls) ? run.context.li_urls : []).filter((u): u is string => typeof u === 'string' && u !== url);
+        run.context = { ...run.context, li_urls: [url, ...kept].slice(0, 10) };
+      }
+      const failed = !result.ok && !collected.people.length;
+      const checkpoint = result.code === 'CHECKPOINT';
+      setStep(run, call.id, {
+        state: failed ? 'failed' : 'done',
+        detail: failed ? (checkpoint ? 'LinkedIn asked for a check' : (result.error ?? 'Did not go through')) : collectSummary(list.rows.length, collected.pages),
+        ...(list.rows.length ? { kind: 'list', data: list } : {}),
+      });
+      const content = failed
+        ? JSON.stringify({ error: result.error ?? 'The search did not load.', code: result.code ?? undefined })
+        : JSON.stringify(collectResultFor(list, { ...collected, stopped: collected.stopped ?? (result.ok ? null : result.error) }, asked));
       blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(failed ? { is_error: true } : {}) });
       continue;
     }
@@ -1093,7 +1134,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
           if (gate.ok === false) {
             results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ refused: 'permission_needed', permission: gate.permission, count: gate.count, how: gate.why }) });
           } else {
-            const { rows, held } = fitToOpens(all, opensLeft(run.usage, counts.opensLastHour));
+            const { rows, held } = fitToOpens(all, opensLeft(run.usage, counts));
             if (!rows.length) refuse(capFor('open_page', run.usage, counts) ?? 'No profile opens are left for now.');
             else {
               const jobId = typeof u.input.job_id === 'string' && u.input.job_id ? u.input.job_id : null;
@@ -1103,9 +1144,22 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
               const batch = rows.slice(0, SAVE_PER_CALL);
               const later = rows.slice(SAVE_PER_CALL).map((r) => r.key);
               browserCalls.push({ id: u.id, name: 'save_people', input: { rows: batch, target, label, later, limited: held.length } as unknown as Json });
-              counts.opensLastHour += batch.filter(needsBrowse).length;
+              const opened = batch.filter(needsBrowse).length;
+              counts.opensLastHour += opened;
+              counts.opensToday += opened;
             }
           }
+        }
+        continue;
+      }
+      if (u.name === 'collect_search') {
+        // A whole search in one step, read in Gio's background tab (1.3.5, 2026-12-19).
+        const url = collectSearchUrl(u.input.url);
+        if (!url) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'collect_search reads LinkedIn people searches (https://www.linkedin.com/search/results/people/...). Build one with linkedin_search. For LinkedIn Recruiter, read the page and use list_people.' }), is_error: true });
+        else if (browserCalls.length) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'Not run: a collect goes on its own. Call it again once the other steps are answered.' }), is_error: true });
+        else {
+          const str = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? cutText(v.replace(/\s+/g, ' ').trim(), n) : null);
+          browserCalls.push({ id: u.id, name: 'collect_search', input: { url, pages: collectPagesFrom(u.input.pages), title: str(u.input.title, 120), filters: str(u.input.filters, 160), job_id: str(u.input.job_id, 80) } as unknown as Json });
         }
         continue;
       }
@@ -1163,7 +1217,9 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     if (browserCalls.length) {
       // The extension runs these in the working tab and answers through `step`.
       for (const c of browserCalls) pushStep(run, { id: c.id, kind: 'browser', label: stepLabel(c.name, c.input, names), detail: null, state: 'running' });
-      counts.opensLastHour += browserCalls.filter((c) => c.name === 'open_page').length;
+      const opened = browserCalls.filter((c) => c.name === 'open_page').length;
+      counts.opensLastHour += opened;
+      counts.opensToday += opened;
       run.pending = { kind: 'browser', calls: browserCalls, held: results };
       run.status = 'running';
       break;
@@ -1300,16 +1356,12 @@ async function handleSaveReserve(ctx: Ctx, body: Json) {
     throw new Refusal('Gio is working in this conversation. Wait for it, or press Stop, then save.', 409, 'BUSY');
   }
   const counts = await readCounts(ctx);
-  const left = opensLeft(run.usage, counts.opensLastHour);
+  const left = opensLeft(run.usage, counts);
   const allowed = Math.min(want, left);
   if (allowed) run.usage = { ...run.usage, opens: run.usage.opens + allowed };
   await saveRun(run, true);
-  let reason: string | null = null;
-  if (allowed < want) {
-    reason = run.usage.opens >= OPENS_PER_THREAD
-      ? `This conversation has opened ${OPENS_PER_THREAD} profiles, its limit. Start a new conversation to save the rest in full.`
-      : `Your conversations opened ${OPENS_PER_HOUR} profiles in the last hour, the limit. Save the rest in a while.`;
-  }
+  const after = { opensLastHour: counts.opensLastHour + allowed, opensToday: counts.opensToday + allowed };
+  const reason = allowed < want ? opensCapText(run.usage, after) ?? 'No profile opens are left for now.' : null;
   return { allowed, reason };
 }
 

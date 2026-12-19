@@ -13,6 +13,13 @@ import {
   answerLine,
   answerResult,
   pageListFrom,
+  OPENS_PER_DAY,
+  opensCapText,
+  collectPagesFrom,
+  collectSearchUrl,
+  collectedFrom,
+  collectSummary,
+  collectResultFor,
   linkedinIdsInUrl,
   fitToOpens,
   needsBrowse,
@@ -90,14 +97,14 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id', 'save_people'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id', 'save_people',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
     ])
   })
@@ -412,13 +419,21 @@ describe('browser tools (phase 2)', () => {
   })
   it('keeps the caps on opens and sends, in words that say what to do', () => {
     const usage = { ...EMPTY_USAGE, opens: OPENS_PER_THREAD }
-    expect(capFor('open_page', usage, { opensLastHour: 0, connectsToday: 0, messagesToday: 0 })).toContain(`${OPENS_PER_THREAD} profiles`)
-    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: OPENS_PER_HOUR, connectsToday: 0, messagesToday: 0 })).toContain('last hour')
-    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: 3, connectsToday: 99, messagesToday: 99 })).toBeNull()
-    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, connectsToday: CONNECTS_PER_DAY, messagesToday: 0 })).toContain('tomorrow')
-    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, connectsToday: CONNECTS_PER_DAY - 1, messagesToday: 0 })).toBeNull()
-    expect(capFor('send_message', EMPTY_USAGE, { opensLastHour: 0, connectsToday: 0, messagesToday: MESSAGES_PER_DAY })).toContain('messages')
-    expect(capFor('read_page', usage, { opensLastHour: 999, connectsToday: 999, messagesToday: 999 })).toBeNull()
+    expect(capFor('open_page', usage, { opensLastHour: 0, opensToday: 0, connectsToday: 0, messagesToday: 0 })).toContain(`${OPENS_PER_THREAD} profiles`)
+    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: OPENS_PER_HOUR, opensToday: OPENS_PER_HOUR, connectsToday: 0, messagesToday: 0 })).toContain('last hour')
+    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: 3, opensToday: 3, connectsToday: 99, messagesToday: 99 })).toBeNull()
+    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, opensToday: 0, connectsToday: CONNECTS_PER_DAY, messagesToday: 0 })).toContain('tomorrow')
+    expect(capFor('send_connection', EMPTY_USAGE, { opensLastHour: 0, opensToday: 0, connectsToday: CONNECTS_PER_DAY - 1, messagesToday: 0 })).toBeNull()
+    expect(capFor('send_message', EMPTY_USAGE, { opensLastHour: 0, opensToday: 0, connectsToday: 0, messagesToday: MESSAGES_PER_DAY })).toContain('messages')
+    expect(capFor('read_page', usage, { opensLastHour: 999, opensToday: 999, connectsToday: 999, messagesToday: 999 })).toBeNull()
+    expect(capFor('open_page', EMPTY_USAGE, { opensLastHour: 10, opensToday: OPENS_PER_DAY, connectsToday: 0, messagesToday: 0 })).toContain('24 hours')
+  })
+  it('allows more per conversation than per hour, and a daily ceiling over both (1.3.5)', () => {
+    expect(OPENS_PER_THREAD).toBe(60)
+    expect(OPENS_PER_DAY).toBe(150)
+    expect(OPENS_PER_DAY).toBeGreaterThan(OPENS_PER_HOUR)
+    expect(opensCapText(EMPTY_USAGE, { opensLastHour: 0, opensToday: 0 })).toBeNull()
+    expect(opensCapText({ ...EMPTY_USAGE, opens: 60 }, { opensLastHour: 0, opensToday: 0 })).toContain('new conversation')
   })
   it('labels browser steps and sums them up', () => {
     expect(browserStepLabel('open_page', { url: 'https://www.linkedin.com/in/diego/' }, names)).toBe('Opening a LinkedIn profile')
@@ -756,9 +771,10 @@ describe('saving people in full (2026-12-18)', () => {
     const { rows: taken, held } = fitToOpens(rows, 1)
     expect(taken.map((r) => r.key)).toEqual(['a', 'b'])
     expect(held.map((r) => r.key)).toEqual(['c'])
-    expect(opensLeft({ ...EMPTY_USAGE, opens: 20 }, 0)).toBe(5)
-    expect(opensLeft({ ...EMPTY_USAGE, opens: 0 }, 58)).toBe(2)
-    expect(opensLeft({ ...EMPTY_USAGE, opens: 30 }, 0)).toBe(0)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 55 }, { opensLastHour: 0, opensToday: 0 })).toBe(5)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 0 }, { opensLastHour: 58, opensToday: 58 })).toBe(2)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 0 }, { opensLastHour: 0, opensToday: 145 })).toBe(5)
+    expect(opensLeft({ ...EMPTY_USAGE, opens: 61 }, { opensLastHour: 0, opensToday: 0 })).toBe(0)
   })
 
   it('more than the free adds needs a yes that covers the rest', () => {
@@ -796,5 +812,67 @@ describe('saving people in full (2026-12-18)', () => {
   it('tells Gio to save lists in full, never through add_to_gio', () => {
     const p = agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-18', userName: 'Allan' })
     expect(p).toContain('save_people, never add_to_gio')
+  })
+
+  describe('collect_search (1.3.5)', () => {
+    it('takes only LinkedIn people searches, without their page number', () => {
+      expect(collectSearchUrl('https://www.linkedin.com/search/results/people/?keywords=sdr&page=3')).toBe('https://www.linkedin.com/search/results/people/?keywords=sdr')
+      expect(collectSearchUrl('https://linkedin.com/search/results/people?geoUrn=%5B%22101%22%5D#x')).toBe('https://www.linkedin.com/search/results/people/?geoUrn=%5B%22101%22%5D')
+      expect(collectSearchUrl('https://www.linkedin.com/search/results/companies/?keywords=x')).toBeNull()
+      expect(collectSearchUrl('https://www.linkedin.com/talent/search?x=1')).toBeNull()
+      expect(collectSearchUrl('https://evil.com/search/results/people/')).toBeNull()
+      expect(collectSearchUrl(42)).toBeNull()
+    })
+    it('reads 3 pages unless told, never more than 5', () => {
+      expect(collectPagesFrom(undefined)).toBe(3)
+      expect(collectPagesFrom(null)).toBe(3)
+      expect(collectPagesFrom(9)).toBe(5)
+      expect(collectPagesFrom(0)).toBe(1)
+      expect(collectPagesFrom(2)).toBe(2)
+    })
+    it('keeps people with a profile address once each, and reads the pages and why it stopped', () => {
+      const note = JSON.stringify({
+        pages: 2,
+        stopped: null,
+        people: [
+          { name: 'Ana Torres', linkedin_url: 'https://www.linkedin.com/in/ana-torres/?miniProfileUrn=x', title: 'SDR at Kavak', location: 'Mexico City', snippet: 'Current: SDR at Kavak' },
+          { name: 'Ana Torres', linkedin_url: 'https://www.linkedin.com/in/ana-torres', title: 'dup', location: null, snippet: null },
+          { name: 'LinkedIn Member', linkedin_url: 'https://www.linkedin.com/search/results/people/', title: null, location: null, snippet: null },
+          { name: '', linkedin_url: 'https://www.linkedin.com/in/x', title: null, location: null, snippet: null },
+          { name: 'Luis P\u00e9rez', linkedin_url: 'https://www.linkedin.com/in/luis', title: null, location: 'Guadalajara', snippet: null },
+        ],
+      })
+      const got = collectedFrom(note)
+      expect(got.pages).toBe(2)
+      expect(got.people.map((p) => p.linkedin_url)).toEqual(['https://www.linkedin.com/in/ana-torres', 'https://www.linkedin.com/in/luis'])
+      expect(collectedFrom('nope')).toEqual({ people: [], pages: 0, stopped: null })
+    })
+    it('makes a card of up to 50 and hands the model one short line a person', () => {
+      const people = Array.from({ length: 60 }, (_, i) => ({ name: `P ${i}`, linkedin_url: `https://www.linkedin.com/in/p${i}`, title: 'AE', location: 'CDMX', snippet: i === 0 ? 'Past: Clip' : null }))
+      const collected = collectedFrom(JSON.stringify({ people, pages: 5 }))
+      expect(collected.people.length).toBe(50)
+      const list = pageListFrom({ title: 'AEs', filters: '2nd \u00b7 CDMX', people: collected.people }, 'page_1', 'https://www.linkedin.com/search/results/people/?keywords=ae', null)
+      expect(list.rows.length).toBe(50)
+      const res = collectResultFor(list, collected, 5) as { rows: string[]; summary: string; project_id: string; next: string }
+      expect(res.project_id).toBe('page_1')
+      expect(res.summary).toBe('50 people from 5 pages')
+      expect(res.rows[0]).toBe('p1 | P 0 | AE | CDMX | Past: Clip')
+      expect(res.next).toContain('pick_people')
+      expect(JSON.stringify(res).length).toBeLessThan(6000)
+    })
+    it('says when the search ran out, and what to do when nobody came', () => {
+      const empty = pageListFrom({ title: 'x', people: [] }, 'page_2', null, null)
+      expect(collectSummary(0, 1)).toBe('Nobody on the search')
+      expect(collectSummary(0, 0)).toBe('The search did not load')
+      expect(collectSummary(1, 1)).toBe('1 person from 1 page')
+      expect((collectResultFor(empty, { people: [], pages: 1, stopped: null }, 3) as { next: string }).next).toContain('Loosen')
+    })
+    it('offers collect_search to the model, non-strict, and points searches at it', () => {
+      const t = AGENT_TOOLS.find((x) => x.name === 'collect_search')!
+      expect(t).toBeTruthy()
+      expect(t.strict).toBe(false)
+      expect(agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-19', userName: 'Allan' })).toContain('collect_search')
+      expect(stepLabel('collect_search', { pages: 4 }, names)).toBe('Reading 4 pages of the search in the background')
+    })
   })
 })

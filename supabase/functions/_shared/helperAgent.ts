@@ -49,11 +49,22 @@ export const GOAL_MAX = 2000
 export const LEASE_MS = 240_000
 /** Rows a list card carries. */
 export const LIST_ROWS_MAX = 10
-export const PICKS_MAX = 10
-/** Profiles Gio may open in the working tab in one thread (phase 2, browser tools). */
-export const OPENS_PER_THREAD = 25
+export const PICKS_MAX = 50
+/**
+ * Profiles Gio may open in one thread (phase 2, browser tools; 25 until 1.3.5, 2026-12-19,
+ * when Allan asked for more people per session: "not all candidates are the best").
+ */
+export const OPENS_PER_THREAD = 60
 /** Profiles one person's threads may open in an hour, counted across threads. */
 export const OPENS_PER_HOUR = 60
+/**
+ * Profiles one person's threads may open in 24 hours (2026-12-19). LinkedIn notices bursts of
+ * profile views; we start cautious and raise it once a few weeks pass without a security check.
+ */
+export const OPENS_PER_DAY = 150
+/** Pages collect_search reads at most, and when the model leaves it out. */
+export const COLLECT_PAGES_MAX = 5
+export const COLLECT_PAGES_DEFAULT = 3
 /** The most a page read hands the model. */
 export const PAGE_RESULT_MAX = 12_000
 /** Elements a page read lists for the model. */
@@ -659,9 +670,16 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'save_people',
-    'Save people from a list card in this conversation to a job and stage, or the talent pool, in full: for each one you open their LinkedIn profile in your tab, read it all (about, experience, education, skills, place), take LinkedIn\'s Save to PDF as their resume when they have none, and save them; Gio Fit then scores each once, with everything. People already in Gio are just added. project_id is the card\'s; keys the rows to save (leave out for the card\'s picks); job_id and stage_id for a job (ask which first, as for a search), none for the talent pool. Counts as a profile open per person. Use this, never add_to_gio, for people on a list.',
+    'Save people from a list card in this conversation to a job and stage, or the talent pool, in full: for each one the extension opens their LinkedIn profile in Gio\'s background tab (the recruiter keeps their own), reads it all (about, experience, education, skills, place), takes LinkedIn\'s Save to PDF as their resume when they have none, and save them; Gio Fit then scores each once, with everything. People already in Gio are just added. project_id is the card\'s; keys the rows to save (leave out for the card\'s picks); job_id and stage_id for a job (ask which first, as for a search), none for the talent pool. Counts as a profile open per person. Use this, never add_to_gio, for people on a list.',
     { project_id: S, keys: { type: 'array', items: S }, job_id: SN, stage_id: SN, permission_id: SN },
     ['project_id'],
+    false,
+  ),
+  tool(
+    'collect_search',
+    'Read a LinkedIn people search in one step and show everyone on it as a list card: the extension turns its pages (1 to ' + COLLECT_PAGES_MAX + ', 10 people each) in Gio\'s own background tab at a person\'s pace and hands back each person\'s name, headline, place and the line LinkedIn shows under them. url is the search\'s address (from linkedin_search, or the search you have open); pages how many to read (3 when you leave it out); title for the card; filters the filters it runs with, in a few words joined by " \u00b7 "; job_id when it is for a job. Far cheaper than reading pages yourself: use it for every LinkedIn people search once its filters are set. Answers with the card\'s project_id and its rows in short lines; then pick_people with your best and why, and save_people when the recruiter wants them saved. Opens no profile.',
+    { url: S, pages: { type: 'integer' }, title: SN, filters: SN, job_id: SN },
+    ['url'],
     false,
   ),
   // ---- browser tools: run by the extension in the tab Gio works in, in front of the recruiter ----
@@ -798,9 +816,9 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- Add people to a job only when they plausibly fit it; otherwise the talent pool, or nothing. Never add the same person twice.',
     '- Where to search: you choose. Gio Find (find_people) searches Gio\'s own records and its people data by title, skills, seniority and place; it cannot filter by current or past employer, school or connection. LinkedIn (people search, or Recruiter when the recruiter uses it) filters by everything LinkedIn shows: current and past company, network, school, location. Requests that name employers ("SDRs at Deel, Rippling and similar"), the recruiter\'s network, or LinkedIn go to LinkedIn; a role, place and skills with no names go to Gio Find. When both would work, say in the plan which you chose and why; ask with options only when the choice changes the result.',
     '- "Companies like X": name the similar companies yourself from what you know (for Deel or Remote: Oyster, Papaya Global, Multiplier, Velocity Global, Globalization Partners, Rippling) and say in the plan which you added.',
-    '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills), and use LinkedIn\'s filters, not only the search bar: linkedin_search makes the address with them set (network, locations, current and past companies, industries, schools, title, profile language) and keywords in LinkedIn\'s Boolean (("Android" OR "Kotlin") AND fintech NOT intern: OR and NOT in capitals, phrases in quotes, parentheses to group). Put each idea in its own filter: a place in locations, an employer in current_companies or past_companies ("worked at" is past, "works at" current, "has been at" both), seniority words in title, skills in keywords; keep keywords to a few words, since LinkedIn matches every one. Then open_page with its url, set on the page any filter it names under needs (once per workspace: remember_linkedin_id keeps the number), and read the results: the filters bar shows what is set. Too few results: loosen one filter at a time (network first, then keywords) and say which. Open a profile only when the search row does not tell you enough. Leave out people the brief shows already in the job (lookup_person tells you whether someone is in Gio), and end with list_people with the filters it ran with: the people found, your best first, a few words each on why.',
+    '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills), and use LinkedIn\'s filters, not only the search bar: linkedin_search makes the address with them set (network, locations, current and past companies, industries, schools, title, profile language) and keywords in LinkedIn\'s Boolean (("Android" OR "Kotlin") AND fintech NOT intern: OR and NOT in capitals, phrases in quotes, parentheses to group). Put each idea in its own filter: a place in locations, an employer in current_companies or past_companies ("worked at" is past, "works at" current, "has been at" both), seniority words in title, skills in keywords; keep keywords to a few words, since LinkedIn matches every one. Then open_page with its url, so the recruiter sees the search, set on the page any filter it names under needs (once per workspace: remember_linkedin_id keeps the number) and check the filters bar shows what is set. Then collect_search with the search\'s address and the filters it ran with: it reads the results in one step (3 pages by default; up to 5 when the recruiter wants many people) and shows them all as a list card. Never turn result pages or read them one by one yourself: that costs a step a page. Too few results: loosen one filter at a time (network first, then keywords), say which, and collect again. Open a profile only when the row does not tell you enough. End with pick_people on the card: your best first, a few words each on why, leaving out who does not fit and anyone the brief shows already in the job. The recruiter does the final cleanup, so cast a wide net and let the card hold everyone worth a look.',
     '- A LinkedIn Recruiter search: Recruiter keeps its filters in the column beside the results (Job titles, Locations, Skills and assessments, Companies, Years of experience, Seniority, Industries, Schools, Spoken languages, Keywords, and the Spotlights such as Open to work). Set each with its own field: click the filter, type the name into its field, read the page, click Recruiter\'s suggestion that matches, read the page again and check it shows as set (a job title or company can be current, past or both: pick the one the request means). Put Boolean in Keywords as above. Recruiter\'s Save search, Save to project, Add to project, Hide and Message change things: never click them. Then read the results and end with list_people as for LinkedIn.',    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
-    '- Saving people from a list card: save_people, never add_to_gio. It opens each profile, reads it all, takes LinkedIn\'s Save to PDF as the resume and saves them, so Gio Fit has what it needs. It takes a while (about 20 seconds a person): say so in the plan for more than a few. Afterwards say who came without a resume (LinkedIn gave no PDF) and who could not be saved.',
+    '- Saving people from a list card: save_people, never add_to_gio. It opens each profile in Gio\'s background tab (the recruiter can watch it in the tab group named Gio), reads it all, takes LinkedIn\'s Save to PDF as the resume and saves them, so Gio Fit has what it needs. It takes a while (about 20 seconds a person): say so in the plan for more than a few. Afterwards say who came without a resume (LinkedIn gave no PDF) and who could not be saved.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
@@ -871,10 +889,26 @@ export function sendPermission(input: Record<string, unknown>, permissions: Perm
 }
 
 /** Hard limits the server keeps whatever the model asks: the words tell it what to do instead. */
-export function capFor(name: string, usage: Usage, counts: { opensLastHour: number; connectsToday: number; messagesToday: number }): string | null {
+export interface Counts {
+  opensLastHour: number
+  /** Profiles opened in the last 24 hours, across threads. */
+  opensToday: number
+  connectsToday: number
+  messagesToday: number
+}
+
+/** Why no more profiles may open now, in words for the recruiter; null when some may. */
+export function opensCapText(usage: Usage, counts: Pick<Counts, 'opensLastHour' | 'opensToday'>): string | null {
+  if (usage.opens >= OPENS_PER_THREAD) return `This conversation has opened ${OPENS_PER_THREAD} profiles, its limit. Start a new conversation to open more.`
+  if (counts.opensToday >= OPENS_PER_DAY) return `Your conversations opened ${OPENS_PER_DAY} profiles in the last 24 hours, the daily limit. Gio can open more tomorrow.`
+  if (counts.opensLastHour >= OPENS_PER_HOUR) return `Your conversations opened ${OPENS_PER_HOUR} profiles in the last hour, the limit. Gio can open more in a while.`
+  return null
+}
+
+export function capFor(name: string, usage: Usage, counts: Counts): string | null {
   if (name === 'open_page') {
-    if (usage.opens >= OPENS_PER_THREAD) return `This conversation has opened ${OPENS_PER_THREAD} profiles, its limit. Work with what you have, or tell the recruiter to start a new conversation.`
-    if (counts.opensLastHour >= OPENS_PER_HOUR) return `The recruiter's conversations opened ${OPENS_PER_HOUR} profiles in the last hour, the limit. Tell them Gio can open more in a while.`
+    const why = opensCapText(usage, counts)
+    if (why) return `${why} Work with what you have and tell the recruiter.`
   }
   if (name === 'send_connection' && counts.connectsToday >= CONNECTS_PER_DAY) return `${CONNECTS_PER_DAY} connection requests went out today, the daily limit. Tell the recruiter Gio can send more tomorrow.`
   if (name === 'send_message' && counts.messagesToday >= MESSAGES_PER_DAY) return `${MESSAGES_PER_DAY} messages went out today, the daily limit. Tell the recruiter Gio can send more tomorrow.`
@@ -1164,6 +1198,10 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return 'Listing the people found'
     case 'linkedin_search':
       return 'Building the LinkedIn search'
+    case 'collect_search': {
+      const n = collectPagesFrom(input.pages)
+      return n === 1 ? 'Reading the search in the background' : `Reading ${n} pages of the search in the background`
+    }
     case 'save_people': {
       const n = Array.isArray(input.rows) ? input.rows.length : 0
       const to = typeof input.label === 'string' ? input.label : 'the talent pool'
@@ -1232,8 +1270,8 @@ export function saveRowsFrom(list: ListData, keys: unknown): SaveRow[] {
 }
 
 /** How many profiles a save may open now, within the conversation's and the hour's limits. */
-export function opensLeft(usage: Usage, opensLastHour: number): number {
-  return Math.max(0, Math.min(OPENS_PER_THREAD - usage.opens, OPENS_PER_HOUR - opensLastHour))
+export function opensLeft(usage: Usage, counts: Pick<Counts, 'opensLastHour' | 'opensToday'>): number {
+  return Math.max(0, Math.min(OPENS_PER_THREAD - usage.opens, OPENS_PER_HOUR - counts.opensLastHour, OPENS_PER_DAY - counts.opensToday))
 }
 
 /** The rows a save takes now: everyone in Gio already, and as many to browse as the limits leave. */
@@ -1520,7 +1558,7 @@ export function linkedinSearchResult(search: LinkedinSearch): Record<string, unk
 
 // ---------- people read off a page (2026-12-18) ----------
 
-export const PAGE_LIST_MAX = 25
+export const PAGE_LIST_MAX = 50
 
 /** A LinkedIn profile address, cleaned (no query or hash), or null. */
 export function profileUrlOf(raw: unknown): string | null {
@@ -1573,6 +1611,89 @@ export function pageListFrom(
     source: 'page',
     filters: typeof input.filters === 'string' && input.filters.trim() ? cutText(input.filters.replace(/\s+/g, ' ').trim(), 160) : null,
   }
+}
+
+// ---------- a whole search in one step (1.3.5, 2026-12-19) ----------
+// The Dec 18 conversation spent 61 of its 74 steps clicking and reading search pages, each a
+// model call: collect_search has the extension turn the pages in Gio's background tab and
+// read the people off them itself, so a search costs one step whatever its length.
+
+export function collectPagesFrom(v: unknown): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : COLLECT_PAGES_DEFAULT
+  return Math.max(1, Math.min(COLLECT_PAGES_MAX, n))
+}
+
+/** A LinkedIn people search address collect_search may read, without its page number; else null. */
+export function collectSearchUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  try {
+    const u = new URL(raw.trim())
+    if (u.protocol !== 'https:' || !/(^|\.)linkedin\.com$/.test(u.hostname)) return null
+    if (!/^\/search\/results\/people\/?$/.test(u.pathname)) return null
+    u.searchParams.delete('page')
+    u.hash = ''
+    return `https://www.linkedin.com/search/results/people/${u.search}`
+  } catch {
+    return null
+  }
+}
+
+/** One person the extension read off a search page. */
+export interface CollectedPerson {
+  name: string
+  linkedin_url: string
+  title: string | null
+  location: string | null
+  /** The line LinkedIn shows under the person ("Current: SDR at Kavak", "Past: ..."). */
+  snippet: string | null
+}
+
+/** What the extension sent back for a collect: the people, the pages it read and why it stopped early. */
+export function collectedFrom(note: string | null): { people: CollectedPerson[]; pages: number; stopped: string | null } {
+  let raw: unknown = null
+  try {
+    raw = note ? JSON.parse(note) : null
+  } catch {
+    raw = null
+  }
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const str = (v: unknown, n: number) => (typeof v === 'string' && v.replace(/\s+/g, ' ').trim() ? cutText(v.replace(/\s+/g, ' ').trim(), n) : null)
+  const seen = new Set<string>()
+  const people: CollectedPerson[] = []
+  for (const p of Array.isArray(o.people) ? o.people : []) {
+    if (!p || typeof p !== 'object') continue
+    const x = p as Record<string, unknown>
+    const url = profileUrlOf(x.linkedin_url)
+    const name = str(x.name, 120)
+    if (!url || !name || seen.has(url)) continue
+    seen.add(url)
+    people.push({ name, linkedin_url: url, title: str(x.title, 160), location: str(x.location, 120), snippet: str(x.snippet, 160) })
+    if (people.length === PAGE_LIST_MAX) break
+  }
+  const pages = typeof o.pages === 'number' && Number.isFinite(o.pages) ? Math.max(0, Math.round(o.pages)) : 0
+  return { people, pages, stopped: str(o.stopped, 200) }
+}
+
+/** The step's line: "38 people from 4 pages". */
+export function collectSummary(people: number, pages: number): string {
+  if (!people) return pages ? 'Nobody on the search' : 'The search did not load'
+  return `${people} ${people === 1 ? 'person' : 'people'} from ${pages} ${pages === 1 ? 'page' : 'pages'}`
+}
+
+/** What the model reads after a collect: the card's rows in one short line each, to pick from. */
+export function collectResultFor(list: ListData, collected: { people: CollectedPerson[]; pages: number; stopped: string | null }, asked: number): Record<string, unknown> {
+  const snippets = new Map(collected.people.map((p) => [p.linkedin_url, p.snippet]))
+  const out: Record<string, unknown> = {
+    project_id: list.project_id,
+    summary: collectSummary(list.rows.length, collected.pages),
+    rows: list.rows.map((r) => [r.key, r.name, r.title, r.location, r.linkedin_url ? snippets.get(r.linkedin_url) : null].filter(Boolean).join(' | ')),
+  }
+  if (collected.stopped) out.stopped_because = collected.stopped
+  else if (collected.pages < asked && list.rows.length) out.note = 'The search ran out of pages: that is everyone it has.'
+  out.next = list.rows.length
+    ? 'pick_people with this project_id: your best first, a few words each on why (leave out who does not fit, and anyone the brief shows already in the job). Then tell the recruiter in a line or two; save_people only when they want them saved.'
+    : 'Loosen one filter (network first, then keywords), say which, and collect again.'
+  return out
 }
 
 /** One line under a finished step, from what the tool returned. */
