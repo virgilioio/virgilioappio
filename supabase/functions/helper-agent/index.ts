@@ -39,11 +39,12 @@ import { normalizeLinkedinUrl, shapePerson, type LinkedinPerson } from "../_shar
 import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
-  AGENT_EFFORT, AGENT_MAX_OUTPUT, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
+  AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   cutText, FREE_ADDS, OPENS_PER_HOUR, OPENS_PER_THREAD, SAVE_PER_CALL, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
-  type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
+  type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
+import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -352,6 +353,8 @@ async function applyPage(ctx: Ctx, run: RunRecord, raw: Json | null) {
   const candidateId = typeof raw.candidate_id === 'string' ? raw.candidate_id : null;
   const kind = typeof raw.page_kind === 'string' ? cutText(raw.page_kind, 20) : typeof raw.page === 'string' ? cutText(raw.page, 20) : null;
   const title = typeof raw.page_title === 'string' ? cutText(raw.page_title, 120) : null;
+  // The account's note box, as the extension last saw it (300 with Premium, 200 without).
+  const noteLimit = noteLimitFrom(raw.note_limit);
 
   const before = run.context;
   const samePerson = linkedin_url && before.linkedin_url === linkedin_url;
@@ -370,6 +373,7 @@ async function applyPage(ctx: Ctx, run: RunRecord, raw: Json | null) {
     in_gio: inGio,
     page_kind: kind,
     page_title: title,
+    ...(noteLimit ? { note_limit: noteLimit } : {}),
   };
 }
 
@@ -403,6 +407,8 @@ interface ToolOutcome {
   data: Json;
   error: boolean;
   list?: ListData;
+  /** Someone saved: the panel's "added to Gio ATS" toast. */
+  added?: StepAdded;
 }
 
 /** Gio's working tab as the last browser step left it (phase 2). */
@@ -554,7 +560,13 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
         const b = browserState(run);
         if (b) run.context = { ...run.context, browser: { ...b, in_gio: c } };
       }
-      return { data: { candidate_action: r.data.candidate_action, association: r.data.association ?? null, candidate: c }, error: false };
+      const assoc = (r.data.association ?? null) as { action?: string } | null;
+      const isNew = target.kind === 'job' ? assoc?.action === 'added' : r.data.candidate_action === 'created';
+      const who = c?.name ?? (typeof (person as Json).name === 'string' ? (person as Json).name as string : null);
+      const added: StepAdded | undefined = isNew
+        ? { count: 1, names: who ? [who] : [], label: target.kind === 'job' ? (names.jobs[target.job_id as string] ?? 'the job') : 'Talent pool', job_id: target.kind === 'job' ? (target.job_id as string) : null }
+        : undefined;
+      return { data: { candidate_action: r.data.candidate_action, association: r.data.association ?? null, candidate: c }, error: false, added };
     }
     case 'find_people': {
       let body: Json;
@@ -742,6 +754,7 @@ async function buildContext(ctx: Ctx, run: RunRecord): Promise<AgentContext> {
     jobs,
     today: dayOf(new Date()),
     userName: ((profile.data ?? {}) as { full_name?: string | null }).full_name ?? null,
+    noteLimit: noteLimitFrom(run.context.note_limit),
   };
 }
 
@@ -801,7 +814,9 @@ function stageSend(run: RunRecord, call: BrowserCall, held: HeldResult[], permis
     return;
   }
   pushStep(run, { id: call.id, kind: 'send', label: sendStepLabel(action, target.person_name), detail: 'Waiting for your word', state: 'waiting' });
-  const pending: PendingSend = { kind: 'send', id: call.id, action, person_name: target.person_name, linkedin_url: target.linkedin_url, candidate_id: target.candidate_id, text, held };
+  const version = noteVersionFrom(call.input.version);
+  const max = action === 'connect' ? (noteLimitFrom(run.context.note_limit) ?? CONNECT_NOTE_MAX) : MESSAGE_MAX;
+  const pending: PendingSend = { kind: 'send', id: call.id, action, person_name: target.person_name, linkedin_url: target.linkedin_url, candidate_id: target.candidate_id, text, max, version: version ? versionLabel(version, null) : null, held };
   run.pending = pending;
   run.status = 'waiting';
 }
@@ -883,12 +898,17 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
         adds: run.usage.adds + outcomes.filter((o) => o.status === 'saved').length,
       };
       const failed = !result.ok && !outcomes.length;
-      setStep(run, call.id, { state: failed ? 'failed' : 'done', detail: failed ? (result.error ?? 'Did not go through') : saveSummary(outcomes, label) });
+      const savedNow = outcomes.filter((o) => o.status === 'saved');
+      const target = (call.input.target ?? null) as { kind?: string; job_id?: string } | null;
+      const added = savedNow.length ? { count: savedNow.length, names: savedNow.map((o) => o.name).slice(0, 25), label: target?.kind === 'job' ? label : 'Talent pool', job_id: target?.kind === 'job' && typeof target.job_id === 'string' ? target.job_id : null } : undefined;
+      setStep(run, call.id, { state: failed ? 'failed' : 'done', detail: failed ? (result.error ?? 'Did not go through') : saveSummary(outcomes, label), ...(added ? { added } : {}) });
       const content = failed ? pageResultText(result, null) : JSON.stringify(saveResultFor(outcomes, later, limited, label));
       blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(failed ? { is_error: true } : {}) });
       continue;
     }
     if (isSendTool(call.name)) {
+      const long = /^too_long:(\d+)$/.exec(result.note ?? '');
+      if (long && noteLimitFrom(long[1])) run.context = { ...run.context, note_limit: Number(long[1]) };
       await recordOutreach(ctx, run, call, result);
       const detail = sendStepDetail(sendActionOf(call.name), result);
       setStep(run, call.id, { state: result.ok ? 'done' : 'failed', detail });
@@ -1050,7 +1070,13 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         else if (!target) refuse('Your working tab is not on a profile Gio has read. Open the person\'s profile with open_page first.');
         else if (alreadySent(run.context.sent, target.linkedin_url, action)) refuse('You already wrote to this person this way in this conversation. Never twice.');
         else if (!sendTextFrom(action, u.input)) refuse(action === 'connect' ? 'The note is empty.' : 'The message is empty.');
-        else send = { id: u.id, name: u.name, input: u.input };
+        else {
+          // Gio's draft is checked against the outreach guide before the recruiter sees it.
+          const raw = action === 'connect' ? u.input.note : u.input.text;
+          const fix = noteProblems(typeof raw === 'string' ? raw : '', { action, limit: noteLimitFrom(run.context.note_limit), language: typeof u.input.language === 'string' ? u.input.language : null });
+          if (fix.length) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'Not shown to the recruiter: rewrite it by OUTREACH NOTES and call again.', fix }), is_error: true });
+          else send = { id: u.id, name: u.name, input: u.input };
+        }
         continue;
       }
       if (u.name === 'save_people') {
@@ -1112,7 +1138,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         : outcome.data.refused === 'permission_needed'
           ? 'Needs your OK'
           : stepDetail(u.name, u.input, outcome.data, names);
-      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail, ...(outcome.list ? { kind: 'list', data: outcome.list } : {}) });
+      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail, ...(outcome.list ? { kind: 'list', data: outcome.list } : {}), ...(outcome.added ? { added: outcome.added } : {}) });
       results.push({ type: 'tool_result', tool_use_id: u.id, content: toolResultText(outcome.data), ...(outcome.error ? { is_error: true } : {}) });
     }
     if (ask) {

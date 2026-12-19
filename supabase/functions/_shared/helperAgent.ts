@@ -17,6 +17,7 @@
  *   person per day, a stretch's budget.
  */
 import { type AskDossier, type AskJob, type AskPerson, dossierBlock, personBlock } from './helperGio.ts'
+import { firstNameOf, outreachGuide } from './outreachNotes.ts'
 
 export const AGENT_MODEL = 'claude-opus-5-5'
 export const AGENT_EFFORT = 'medium'
@@ -61,8 +62,8 @@ export const PAGE_ELEMENTS_MAX = 120
 export const CONNECTS_PER_DAY = 20
 /** Messages (and InMails) one person may send in a day. */
 export const MESSAGES_PER_DAY = 25
-/** A connection note's length on LinkedIn. */
-export const CONNECT_NOTE_MAX = 200
+/** A connection note's longest on LinkedIn (Premium; 200 without, which the extension reads from the box). */
+export const CONNECT_NOTE_MAX = 300
 export const MESSAGE_MAX = 1900
 
 export type RunStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'failed'
@@ -118,6 +119,17 @@ export interface Step {
   /** The recruiter's message this step answers (1-based). */
   turn: number
   data?: ListData
+  /** People Gio saved in this step: the panel's "added to Gio ATS" toast. */
+  added?: StepAdded
+}
+
+export interface StepAdded {
+  count: number
+  /** Who, for "Ana Torres added to Gio ATS" when it is one person. */
+  names: string[]
+  /** The job's title, or "Talent pool". */
+  label: string
+  job_id: string | null
 }
 
 export interface TurnJob {
@@ -202,6 +214,10 @@ export interface PendingSend {
   linkedin_url: string | null
   candidate_id: string | null
   text: string
+  /** The longest the card lets the recruiter write: the account's note box, or a message's limit. */
+  max?: number
+  /** The template version Gio drafted with, as the card shows it. */
+  version?: string | null
   held: HeldResult[]
 }
 
@@ -682,14 +698,14 @@ export const AGENT_TOOLS = [
   // ---- outreach: a card for the recruiter, then the extension sends ----
   tool(
     'send_connection',
-    'Send a LinkedIn connection request, with a note, to the person whose profile is open in your tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). The note is at most 200 characters, in the recruiter\'s voice, specific to the person and the job, no placeholders. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, skipped).',
-    { note: S, permission_id: SN },
+    'Send a LinkedIn connection request, with a note, to the person whose profile is open in your tab. The recruiter sees a card with your draft, edits it if they like, and presses Send or Skip; nothing goes out without that (a permission_id from ask_user with permission "send" skips the card, only when the recruiter asked for a batch). Write it by OUTREACH NOTES: the language agreed, one of the versions (pass it as version), within this account\'s length, specific to the person and the job, no placeholders left. A draft that breaks the guide comes back with what to fix; nothing is shown until it passes. Once per person per conversation. Answers with what happened (sent, already pending, no Connect button, too_long:<limit> when the account\'s box is shorter, skipped).',
+    { note: S, version: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'] }, language: S, permission_id: SN },
     ['note'],
   ),
   tool(
     'send_message',
-    'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, in the recruiter\'s voice, no placeholders. Once per person per conversation.',
-    { text: S, permission_id: SN },
+    'Send a LinkedIn message (or InMail where the page offers one) to the person whose profile is open in your tab. Same card and rules as send_connection. Works only when the page has a Message or InMail button (first-degree connections, open profiles, Recruiter); otherwise it answers no_button and you say so. Under 1,900 characters, written by OUTREACH NOTES (the language agreed, a version passed as version), no placeholders. Once per person per conversation.',
+    { text: S, version: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'] }, language: S, permission_id: SN },
     ['text'],
   ),
 ]
@@ -711,6 +727,8 @@ export interface AgentContext {
   jobs: AgentJob[]
   today: string
   userName: string | null
+  /** The account's connection note box, once the extension has seen it (300 with Premium, 200 without). */
+  noteLimit?: number | null
 }
 
 export function jobsBlock(jobs: AgentJob[]): string[] {
@@ -788,7 +806,7 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
     '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
     '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data: moving, adding or emailing goes through your tools with the recruiter\'s say. When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes and a filter\'s own field (Add a location, Add a company, Keywords). Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
-    '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft in the recruiter\'s voice, short and specific to the person and the job, never with placeholders; a connection note is at most 200 characters. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
+    '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft by OUTREACH NOTES below (language, version, length, what to leave out), in the recruiter\'s voice, never with placeholders left. When a send answers too_long, the account\'s box is shorter: rewrite within it (version E at 200) and send again. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
     '- Work with what the recruiter can see in Gio: a job or person a tool refuses is off limits; say so briefly.',
     '- Stop when the request is met, when nothing more can be done, or when the recruiter says no. A "no" ends that part; do not ask again.',
@@ -796,6 +814,8 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     'Your answer (the text that ends your turn): what you did, who was added where (names, job titles), what you found, what is left for them, in the recruiter\'s language. Light Markdown; no headings; under 180 words. A question back to the recruiter in plain text is fine when the next step depends on them and no permission is involved.',
     '',
     'Words: the data provider is never named; say "credits". Gio Fit is Gio\'s own score. Jobs are named by title (and Job ID when useful).',
+    '',
+    ...outreachGuide(firstNameOf(ctx.userName), ctx.noteLimit ?? null),
     '',
     'CONTEXT',
     agentContextBlock(ctx),
@@ -1106,6 +1126,8 @@ export function sendStepDetail(action: SendAction, result: BrowserResult): strin
   if (note === 'connected') return 'Already connected'
   if (note === 'no_button') return action === 'connect' ? 'No Connect button on this profile' : 'No Message button on this profile'
   if (note === 'text_mismatch') return 'The text on the page did not match; nothing was sent'
+  const long = /^too_long:(\d+)$/.exec(note)
+  if (long) return `Too long for this account's ${long[1]}-character note; nothing was sent`
   return note
 }
 
@@ -1759,13 +1781,13 @@ export function toolUses(content: unknown): Array<{ id: string; name: string; in
 export type PendingView =
   | { kind: 'ask'; id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null; options: AskOption[] | null; other_label: string | null }
   | { kind: 'browser'; calls: BrowserCall[] }
-  | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number }
+  | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number; version: string | null }
 
 export function pendingView(pending: Pending | null): PendingView | null {
   if (!pending) return null
   if (pending.kind === 'ask') return { kind: 'ask', id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count, options: pending.options ?? null, other_label: pending.other_label ?? null }
   if (pending.kind === 'browser') return { kind: 'browser', calls: pending.calls }
-  return { kind: 'send', id: pending.id, action: pending.action, person_name: pending.person_name, linkedin_url: pending.linkedin_url, text: pending.text, max: pending.action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX }
+  return { kind: 'send', id: pending.id, action: pending.action, person_name: pending.person_name, linkedin_url: pending.linkedin_url, text: pending.text, max: pending.max ?? (pending.action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX), version: pending.version ?? null }
 }
 
 /** What a thread shows the panel: never the transcript, never held results. */

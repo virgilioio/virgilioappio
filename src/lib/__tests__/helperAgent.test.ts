@@ -235,6 +235,9 @@ describe('prompt', () => {
     expect(p).toContain('Type only into search boxes')
     expect(p).toContain('only send_connection and send_message')
     expect(p).toContain('Never click Connect, Message, Send')
+    expect(p).toContain('OUTREACH NOTES')
+    expect(p).toContain('which language to write in')
+    expect(p).not.toContain('at most 200 characters')
     expect(p).toContain('never write to the same person twice')
     expect(p).toContain('before spending credits')
     expect(p).toContain('sixth person')
@@ -507,7 +510,7 @@ describe('browser tools (phase 2)', () => {
     expect(b).toEqual({ kind: 'browser', calls: [{ id: 'b1', name: 'open_page', input: { url: 'https://www.linkedin.com/in/x/' } }] })
     expect(JSON.stringify(b)).not.toContain('secret')
     const s = pendingView({ kind: 'send', id: 's1', action: 'connect', person_name: 'Diego Luna', linkedin_url: 'u', candidate_id: 'c1', text: 'Hi Diego', held })
-    expect(s).toEqual({ kind: 'send', id: 's1', action: 'connect', person_name: 'Diego Luna', linkedin_url: 'u', text: 'Hi Diego', max: CONNECT_NOTE_MAX })
+    expect(s).toEqual({ kind: 'send', id: 's1', action: 'connect', person_name: 'Diego Luna', linkedin_url: 'u', text: 'Hi Diego', max: CONNECT_NOTE_MAX, version: null })
     expect(JSON.stringify(s)).not.toContain('secret')
     expect(pendingView(null)).toBeNull()
     expect(shouldContinue('running', { kind: 'browser', calls: [], held: [] })).toBe(false)
@@ -532,7 +535,11 @@ describe('outreach (phase 2b)', () => {
     expect(sendTextFrom('message', { note: 'wrong field' })).toBe('')
     expect(approvedText('connect', '  Edited note ', 'Draft')).toBe('Edited note')
     expect(approvedText('connect', '', 'Draft')).toBe('Draft')
-    expect(approvedText('connect', null, 'y'.repeat(250))).toHaveLength(CONNECT_NOTE_MAX)
+    expect(approvedText('connect', null, 'y'.repeat(350))).toHaveLength(CONNECT_NOTE_MAX)
+    // A Premium note of 296 characters goes whole (it was cut at 200 before 2026-12-19).
+    expect(CONNECT_NOTE_MAX).toBe(300)
+    expect(approvedText('connect', null, 'y'.repeat(296))).toHaveLength(296)
+    expect(sendStepDetail('connect', { id: 'x', ok: true, page: null, error: null, code: null, note: 'too_long:200' })).toBe("Too long for this account's 200-character note; nothing was sent")
   })
   it('never writes to the same person twice in a conversation', () => {
     const sent = [{ action: 'connect', linkedin_url: 'https://www.linkedin.com/in/diego/' }]
