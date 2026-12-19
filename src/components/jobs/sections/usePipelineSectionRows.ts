@@ -5,6 +5,7 @@ import { supabase } from '@/integrations/supabase/client'
 import { academySetupStatus, type AcademyHireRow } from '@/lib/academyHire'
 import { PS_AMBER, PS_GREEN, PS_PURPLE, PS_RUST, PS_TEAL, PS_TERTIARY } from './psAtoms'
 import { PS_STATUS_ICONS, type PSRowData, type PSSection } from './pipelineSectionConfigs'
+import { sourceLabel } from '@/lib/candidateLabels'
 
 const dayDiff = (iso?: string | null) => {
   if (!iso) return null
@@ -19,9 +20,6 @@ const shortDate = (iso?: string | null) => {
   if (Number.isNaN(d.getTime())) return null
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 }
-
-const titleCase = (s?: string | null) =>
-  s ? s.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : null
 
 /** Pull a plausible compensation string out of an offer's stored field values. */
 function offerFigure(fieldValues: any): string | null {
@@ -247,7 +245,7 @@ export function usePipelineSectionRows({
 
       if (section === 'application') {
         const days = dayDiff(a.entered_stage_at || a.created_at || c.created_at)
-        const source = titleCase(c.source || c.job_board_source)
+        const source = sourceLabel(c.source || c.job_board_source)
         const owner = a.added_by ? ownerById.get(a.added_by) : undefined
         let status = null as PSRowData['status']
         if (typeof days === 'number' && days > 7) {

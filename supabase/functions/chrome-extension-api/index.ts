@@ -385,7 +385,8 @@ async function handleAdd(ctx: Ctx, body: Json) {
         bio: person.about,
         profile_summary: person.about,
         skills: person.skills.length ? person.skills : null,
-        source: 'linkedin_extension',
+        // Gio Helper brought them in (2026-12-19, Allan); the old LinkedIn Companion keeps 'linkedin_extension'.
+        source: 'gio_helper',
         organization_id: ctx.organizationId,
         tenant_id: ctx.tenantId,
         created_by: ctx.caller.userId,

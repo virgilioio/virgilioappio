@@ -55,6 +55,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { sourceLabel } from '@/lib/candidateLabels'
 
 /* ------------------------------------------------------------------ */
 /*  Small primitives                                                   */
@@ -395,7 +396,7 @@ function ReviewBody({
               <Chip icon={<CalendarIcon className="h-3 w-3" />}>
                 Applied {format(new Date(c.appliedAt), 'MMM d, yyyy')}
               </Chip>
-              {c.source && <Chip icon={<Globe className="h-3 w-3" />}>{c.source}</Chip>}
+              {c.source && <Chip icon={<Globe className="h-3 w-3" />}>{sourceLabel(c.source)}</Chip>}
               {c.seniority && <Chip icon={<Briefcase className="h-3 w-3" />}>{c.seniority}</Chip>}
             </div>
           </div>

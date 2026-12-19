@@ -7,6 +7,9 @@ const SOURCE_LABEL: Record<string, string> = {
   apollo: 'Apollo',
   linkedin: 'LinkedIn',
   linkedin_extension: 'LinkedIn extension',
+  // Gio Helper, the Chrome side panel (2026-12-19): people it adds who weren't in Gio yet.
+  gio_helper: 'Gio Helper',
+  'gio helper': 'Gio Helper',
   public_posting: 'Careers page',
   'direct application': 'Careers page',
   'virgilio career page': 'Careers page',
