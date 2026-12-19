@@ -60,6 +60,7 @@ import { useIndependentCandidate } from '@/hooks/useIndependentCandidate'
 import { useUserDisplayName } from '@/hooks/useUserDisplayNames'
 
 import { useCandidateJobAssociations } from '@/hooks/useCandidateJobAssociations'
+import { sourceLabel } from '@/lib/candidateLabels'
 
 // ───────────────────────────── helpers ─────────────────────────────
 
@@ -381,7 +382,7 @@ export default function IndependentCandidateProfile() {
             }}
           />
           <MetaRow icon={DollarSign} label="Salary expectation" value={salary || null} />
-          <MetaRow icon={Info} label="Source" value={candidate.source || null} />
+          <MetaRow icon={Info} label="Source" value={sourceLabel(candidate.source)} />
           <MetaRow icon={Calendar} label="Added" value={addedDate} />
           <MetaRow icon={UserIcon} label="Added by" value={createdByName || null} />
         </div>
@@ -723,7 +724,7 @@ export default function IndependentCandidateProfile() {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
                         <ContactPair icon={Calendar} label="Added" value={addedDate} />
                         <ContactPair icon={UserIcon} label="Added by" value={createdByName} />
-                        <ContactPair icon={Info} label="Source" value={candidate.source || null} />
+                        <ContactPair icon={Info} label="Source" value={sourceLabel(candidate.source)} />
                         {(candidate as any).data_consent_expires_at && (
                           <ContactPair
                             icon={Info}

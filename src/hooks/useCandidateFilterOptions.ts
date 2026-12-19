@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { IndependentCandidate } from './useIndependentCandidates'
 import type { AssociationDetail } from './useCandidateJobAssociations'
+import { sourceLabel } from '@/lib/candidateLabels'
 
 export interface FilterOption {
   value: string
@@ -8,7 +9,11 @@ export interface FilterOption {
   count: number
 }
 
-function deriveOptions(candidates: IndependentCandidate[], keyFn: (c: IndependentCandidate) => string | null | undefined): FilterOption[] {
+function deriveOptions(
+  candidates: IndependentCandidate[],
+  keyFn: (c: IndependentCandidate) => string | null | undefined,
+  labelFn: (value: string) => string = (value) => value,
+): FilterOption[] {
   const map = new Map<string, number>()
   for (const c of candidates) {
     const val = keyFn(c)?.trim()
@@ -16,7 +21,7 @@ function deriveOptions(candidates: IndependentCandidate[], keyFn: (c: Independen
   }
   return Array.from(map.entries())
     .sort((a, b) => b[1] - a[1])
-    .map(([value, count]) => ({ value, label: value, count }))
+    .map(([value, count]) => ({ value, label: labelFn(value), count }))
 }
 
 function deriveSkillOptions(candidates: IndependentCandidate[]): FilterOption[] {
@@ -133,7 +138,7 @@ export function useCandidateFilterOptions(candidates: IndependentCandidate[], as
 
     return {
       statusOptions: deriveOptions(candidates, c => c.status),
-      sourceOptions: deriveOptions(candidates, c => c.source),
+      sourceOptions: deriveOptions(candidates, c => c.source, (v) => sourceLabel(v) ?? v),
       countryOptions: deriveOptions(candidates, c => c.location_country),
       stateOptions: deriveOptions(candidates, c => c.location_state),
       cityOptions: deriveOptions(candidates, c => c.location_city),

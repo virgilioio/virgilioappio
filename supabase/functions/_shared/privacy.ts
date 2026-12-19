@@ -42,6 +42,7 @@ export function sourceLabel(source: string | null | undefined): string {
       return "Coresignal, a business data provider";
     case "linkedin":
     case "linkedin_extension":
+    case "gio_helper":
       return "your public LinkedIn profile";
     default:
       return "public professional sources";

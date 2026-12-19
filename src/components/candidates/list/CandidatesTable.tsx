@@ -19,6 +19,7 @@ import { Plus, RotateCcw, Search } from 'lucide-react'
 import { useTableWindow } from '@/lib/useTableWindow'
 import { useFirstLoadStagger } from '@/lib/motion'
 import { shortWhen } from '@/lib/candidateDates'
+import { sourceLabel } from '@/lib/candidateLabels'
 
 interface CandidatesTableProps {
   candidates: IndependentCandidate[]
@@ -56,6 +57,7 @@ const SOURCE_TONE: Record<string, { letter: string; tone: 'green' | 'blue' | 'pu
   referral: { letter: 'R', tone: 'green' },
   linkedin: { letter: 'L', tone: 'blue' },
   apollo: { letter: 'A', tone: 'orange' },
+  gio_helper: { letter: 'G', tone: 'pink' },
   careers: { letter: 'C', tone: 'purple' },
   career_page: { letter: 'C', tone: 'purple' },
   manual: { letter: 'M', tone: 'neutral' },
@@ -72,7 +74,7 @@ function SourceCell({ source }: { source: string | null }) {
     pink: 'bg-pastel-pink text-pastel-pink-foreground',
     neutral: 'bg-muted text-muted-foreground',
   }[meta.tone]
-  const label = source ? source.charAt(0).toUpperCase() + source.slice(1) : '—'
+  const label = sourceLabel(source) ?? '—'
   return (
     <div className="inline-flex items-center gap-2">
       <span className={cn('inline-flex items-center justify-center h-6 w-6 rounded-md text-[11px] font-poppins font-semibold', toneCls)}>
