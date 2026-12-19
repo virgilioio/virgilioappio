@@ -3602,6 +3602,148 @@ export type Database = {
         }
         Relationships: []
       }
+      helper_linkedin_ids: {
+        Row: {
+          id: string
+          kind: string
+          last_used_at: string | null
+          learned_at: string
+          learned_by: string | null
+          linkedin_id: string
+          name: string
+          name_key: string
+          tenant_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          kind: string
+          last_used_at?: string | null
+          learned_at?: string
+          learned_by?: string | null
+          linkedin_id: string
+          name: string
+          name_key: string
+          tenant_id: string
+        }
+        Update: {
+          id?: string
+          kind?: string
+          last_used_at?: string | null
+          learned_at?: string
+          learned_by?: string | null
+          linkedin_id?: string
+          name?: string
+          name_key?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "helper_linkedin_ids_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      helper_outreach: {
+        Row: {
+          action: string
+          candidate_id: string | null
+          id: string
+          linkedin_url: string | null
+          person_name: string | null
+          result: string
+          run_id: string | null
+          sent_at: string
+          tenant_id: string
+          text: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          candidate_id?: string | null
+          id?: string
+          linkedin_url?: string | null
+          person_name?: string | null
+          result?: string
+          run_id?: string | null
+          sent_at?: string
+          tenant_id: string
+          text: string
+          user_id: string
+        }
+        Update: {
+          action?: string
+          candidate_id?: string | null
+          id?: string
+          linkedin_url?: string | null
+          person_name?: string | null
+          result?: string
+          run_id?: string | null
+          sent_at?: string
+          tenant_id?: string
+          text?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "helper_outreach_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      helper_run_projects: {
+        Row: {
+          first_at: string
+          how: string
+          last_at: string
+          project_id: string
+          run_id: string
+          tenant_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          first_at?: string
+          how: string
+          last_at?: string
+          project_id: string
+          run_id: string
+          tenant_id: string
+          user_id: string
+        }
+        Update: {
+          first_at?: string
+          how?: string
+          last_at?: string
+          project_id?: string
+          run_id?: string
+          tenant_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "helper_run_projects_run_id_fkey"
+            columns: ["run_id"]
+            isOneToOne: false
+            referencedRelation: "helper_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "helper_run_projects_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       helper_runs: {
         Row: {
           context: NonNullable<Json>
@@ -3613,6 +3755,7 @@ export type Database = {
           messages: NonNullable<Json>
           pending: Json | null
           permissions: NonNullable<Json>
+          removed_at: string | null
           report: string | null
           status: string
           steps: NonNullable<Json>
@@ -3633,6 +3776,7 @@ export type Database = {
           messages?: NonNullable<Json>
           pending?: Json | null
           permissions?: NonNullable<Json>
+          removed_at?: string | null
           report?: string | null
           status?: string
           steps?: NonNullable<Json>
@@ -3652,6 +3796,7 @@ export type Database = {
           messages?: NonNullable<Json>
           pending?: Json | null
           permissions?: NonNullable<Json>
+          removed_at?: string | null
           report?: string | null
           status?: string
           steps?: NonNullable<Json>
@@ -13341,6 +13486,11 @@ export type Database = {
         Args: { _tenant_id: string }
         Returns: boolean
       }
+      helper_opens_last_hour: { Args: { _user: string }; Returns: number }
+      helper_outreach_today: {
+        Args: { _action: string; _user: string }
+        Returns: number
+      }
       helper_runs_today: { Args: { _user: string }; Returns: number }
       hire_offer_for: {
         Args: { p_candidate: string; p_job: string; p_opening: string }
@@ -15262,6 +15412,7 @@ export type Database = {
         | "agreement_expired"
         | "agreement_reminded"
         | "candidate_email_scheduled"
+        | "linkedin_outreach"
       application_field_source: "library" | "custom"
       automation_action:
         | "email"
@@ -15687,6 +15838,7 @@ export const Constants = {
         "agreement_expired",
         "agreement_reminded",
         "candidate_email_scheduled",
+        "linkedin_outreach",
       ],
       application_field_source: ["library", "custom"],
       automation_action: [
