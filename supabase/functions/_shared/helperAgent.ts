@@ -612,7 +612,7 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'list_people',
-    'Show people you read off a LinkedIn or Recruiter search page as a list card the recruiter saves to a job and stage (or the talent pool), like a Find search. Only people from the pages you read, with their profile address; your best first, with a few words each on why. Up to 25. Pass job_id when the list is for a job (ask which first, as for a search), and filters: the filters the search ran with, in a few words joined by " · " ("2nd · Mexico City · Past: Rappi, Clip"), only those the page showed as set.',
+    'Show people you read off a LinkedIn or Recruiter search page as a list card the recruiter saves to a job and stage (or the talent pool), like a Find search. Only people from the pages you read, with their profile address; your best first, with a few words each on why. Up to 50. Pass job_id when the list is for a job (ask which first, as for a search), and filters: the filters the search ran with, in a few words joined by " · " ("2nd · Mexico City · Past: Rappi, Clip"), only those the page showed as set.',
     {
       title: S,
       job_id: SN,
