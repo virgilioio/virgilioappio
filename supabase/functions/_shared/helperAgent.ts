@@ -352,6 +352,15 @@ function pageStateFrom(v: unknown): PageState | null {
   }
 }
 
+/**
+ * How much of an extension answer's note the server keeps (1.3.7, 2026-12-19). A search read
+ * (up to 50 people) or a save (its outcomes) comes back as JSON in the note; cutting it at 200
+ * characters, as before, broke the JSON and read as nobody. Notes shown as a line are cut
+ * where they are shown (NOTE_SHOWN_MAX).
+ */
+export const BROWSER_NOTE_MAX = 80_000
+export const NOTE_SHOWN_MAX = 200
+
 /** The extension's answers as the panel sends them, checked. */
 export function browserResultsFrom(raw: unknown): BrowserResult[] {
   if (!Array.isArray(raw)) return []
@@ -364,7 +373,7 @@ export function browserResultsFrom(raw: unknown): BrowserResult[] {
       page: pageStateFrom(r.page),
       error: typeof r.error === 'string' ? cutText(r.error, 300) : null,
       code: typeof r.code === 'string' ? cutText(r.code, 40) : null,
-      note: typeof r.note === 'string' ? cutText(r.note, 200) : null,
+      note: typeof r.note === 'string' ? cutText(r.note, BROWSER_NOTE_MAX) : null,
     })
   }
   return out
@@ -385,12 +394,12 @@ export function pageResultText(result: BrowserResult, inGio: { id: string; name:
     return JSON.stringify({ error: err, code: result.code ?? undefined })
   }
   const page = result.page
-  if (!page) return JSON.stringify({ ok: true, note: result.note ?? 'Done.' })
+  if (!page) return JSON.stringify({ ok: true, note: result.note ? cutText(result.note, NOTE_SHOWN_MAX) : 'Done.' })
   const lines: string[] = []
   lines.push(`PAGE: ${page.url}`)
   if (page.title) lines.push(`TITLE: ${page.title}`)
   lines.push(`KIND: ${page.kind}`)
-  if (result.note) lines.push(`NOTE: ${result.note}`)
+  if (result.note) lines.push(`NOTE: ${cutText(result.note, NOTE_SHOWN_MAX)}`)
   if (page.checkpoint) lines.push('CHECKPOINT: LinkedIn put a security check in the way. Stop browsing and tell the recruiter.')
   if (page.kind === 'profile') {
     if (inGio) {
@@ -1135,7 +1144,7 @@ export function browserStepDetail(result: BrowserResult): string | null {
     return result.error ?? 'Did not go through'
   }
   const page = result.page
-  if (!page) return result.note
+  if (!page) return result.note ? cutText(result.note, NOTE_SHOWN_MAX) : null
   if (page.checkpoint) return 'LinkedIn asked for a check'
   if (page.kind === 'profile' && page.person) {
     const p = page.person as { name?: unknown; current_title?: unknown; current_company?: unknown }
@@ -1144,7 +1153,7 @@ export function browserStepDetail(result: BrowserResult): string | null {
     if (name) return role ? `${name} · ${role}` : name
   }
   const title = page.title.replace(/\s*[|–-]\s*LinkedIn\s*$/i, '').trim()
-  return result.note ?? (title || null)
+  return result.note ? cutText(result.note, NOTE_SHOWN_MAX) : title || null
 }
 
 /** The label of a send step: who and what. */
@@ -1749,7 +1758,9 @@ export function collectResultFor(list: ListData, collected: { people: CollectedP
   else if (collected.pages < asked && list.rows.length) out.note = 'The search ran out of pages: that is everyone it has.'
   out.next = list.rows.length
     ? 'pick_people with this project_id: your best first, a few words each on why (leave out who does not fit, and anyone marked already in the job). Then tell the recruiter in a line or two, saying how many are already in Gio when the summary counts any; save_people only when they want them saved.'
-    : 'Loosen one filter (network first, then keywords), say which, and collect again.'
+    : collected.pages
+      ? 'Loosen one filter (network first, then keywords), say which, and collect again.'
+      : 'The background read came back empty. If the search in your tab shows people, read_page there and list_people them (one page at a time) instead of collecting again; if it shows none, loosen one filter.'
   return out
 }
 

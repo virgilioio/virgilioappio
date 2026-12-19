@@ -922,4 +922,41 @@ describe('saving people in full (2026-12-18)', () => {
       expect(inGioSummary(noJob)).toBe('1 already in Gio')
     })
   })
+
+  describe('the extension\'s whole answer reaches the reader (1.3.7)', () => {
+    // The Dec 19 search: the extension read 3 pages, the server kept 200 characters of the
+    // answer, and the broken JSON read as "The search did not load".
+    const people = Array.from({ length: 50 }, (_, i) => ({
+      name: `Sales Person ${i}`,
+      linkedin_url: `https://www.linkedin.com/in/sales-person-${i}-abcdef`,
+      title: 'Sales Development Representative at Deel | Helping companies hire anywhere',
+      location: 'Buenos Aires Province, Argentina',
+      snippet: 'Current: Sales Development Representative at Deel',
+    }))
+    it('reads a 50-person search through the same path the server uses', () => {
+      const note = JSON.stringify({ people, pages: 5, stopped: null })
+      expect(note.length).toBeGreaterThan(10_000)
+      const [r] = browserResultsFrom([{ id: 'tu1', ok: true, page: null, error: null, code: null, note }])
+      const got = collectedFrom(r.note)
+      expect(got.pages).toBe(5)
+      expect(got.people.length).toBe(50)
+      expect(collectSummary(got.people.length, got.pages)).toBe('50 people from 5 pages')
+    })
+    it('reads a save of many people the same way', () => {
+      const outcomes = people.slice(0, 20).map((p, i) => ({ key: `p${i + 1}`, name: p.name, status: 'saved', resume: 'stored', browsed: true, error: null }))
+      const [r] = browserResultsFrom([{ id: 'tu2', ok: true, page: null, error: null, code: null, note: JSON.stringify({ outcomes }) }])
+      expect(saveOutcomesFrom(r.note).length).toBe(20)
+    })
+    it('still shows only a short note as a line', () => {
+      const long = 'x'.repeat(5000)
+      const [r] = browserResultsFrom([{ id: 'tu3', ok: true, page: null, error: null, code: null, note: long }])
+      expect((browserStepDetail(r) ?? '').length).toBeLessThanOrEqual(201)
+      expect(pageResultText(r, null).length).toBeLessThan(400)
+    })
+    it('reads the visible page when the background read comes back empty', () => {
+      const empty = pageListFrom({ people: [] }, 'page_9', null, null)
+      expect((collectResultFor(empty, { people: [], pages: 0, stopped: null }, 3) as { next: string }).next).toContain('list_people')
+      expect((collectResultFor(empty, { people: [], pages: 1, stopped: null }, 3) as { next: string }).next).toContain('Loosen')
+    })
+  })
 })
