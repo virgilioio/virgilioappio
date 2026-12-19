@@ -41,7 +41,7 @@ import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
-  collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, inGioMatchesFrom, inGioSummary, markInGio, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type Usage,
 } from "../_shared/helperAgent.ts";
 import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
@@ -109,6 +109,18 @@ async function callApi(ctx: Ctx, action: string, body: Json, timeoutMs = 60_000)
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The list with the people already in Gio marked (1.3.6). A lookup that fails leaves it as read. */
+async function withInGio(ctx: Ctx, list: ListData): Promise<ListData> {
+  const people = list.rows.filter((r) => r.linkedin_url).map((r) => ({ key: r.key, name: r.name, linkedin_url: r.linkedin_url, company: r.company }));
+  if (!people.length) return list;
+  const r = await callApi(ctx, 'lookup_many', { people, job_id: list.job?.id ?? null }, 25_000);
+  if (!r.ok) {
+    console.error('[helper-agent] in-Gio check failed:', r.status);
+    return list;
+  }
+  return markInGio(list, inGioMatchesFrom(r.data, list));
 }
 
 /** The open jobs the caller can see, with their ids (the Ask Gio read plus id). */
@@ -614,9 +626,11 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       const job = jobId && (known || names.jobs[jobId]) ? { id: jobId, title: known?.title ?? names.jobs[jobId], job_code: known?.job_code ?? null } : null;
       const browser = (run.context.browser ?? null) as { url?: string | null; kind?: string | null } | null;
       const pageUrl = browser && (browser.kind === 'search' || browser.kind === 'recruiter') && typeof browser.url === 'string' ? browser.url : null;
-      const list = pageListFrom(input, `page_${newId().slice(0, 8)}`, pageUrl, job);
-      if (!list.rows.length) return { data: { error: 'No one with a LinkedIn profile address to list. Read the search page first and pass each person\'s profile address.' }, error: true };
-      return { data: { listed: list.rows.length, project_id: list.project_id }, error: false, list };
+      const read = pageListFrom(input, `page_${newId().slice(0, 8)}`, pageUrl, job);
+      if (!read.rows.length) return { data: { error: 'No one with a LinkedIn profile address to list. Read the search page first and pass each person\'s profile address.' }, error: true };
+      const list = await withInGio(ctx, read);
+      const inGio = list.rows.filter((r) => r.lane === 'gio').map((r) => `${r.key} ${r.name}${r.in_job === true ? ' (already in the job)' : ''}`);
+      return { data: { listed: list.rows.length, project_id: list.project_id, ...(inGio.length ? { already_in_gio: inGio, note: 'Tell the recruiter who is already in Gio.' } : {}) }, error: false, list };
     }
     case 'linkedin_search': {
       const known = await knownLinkedinIds(run.tenant_id, linkedinLookups(input));
@@ -928,7 +942,7 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
       const jobId = typeof call.input.job_id === 'string' ? call.input.job_id : null;
       const known = jobId ? ((Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string; job_code?: string | null }>).find((j) => j.id === jobId) : null;
       const job = jobId && (known || namesFor(run).jobs[jobId]) ? { id: jobId, title: known?.title ?? namesFor(run).jobs[jobId], job_code: known?.job_code ?? null } : null;
-      const list = pageListFrom({ title: call.input.title ?? 'People from LinkedIn', filters: call.input.filters ?? null, people: collected.people }, `page_${newId().slice(0, 8)}`, url, job);
+      const list = await withInGio(ctx, pageListFrom({ title: call.input.title ?? 'People from LinkedIn', filters: call.input.filters ?? null, people: collected.people }, `page_${newId().slice(0, 8)}`, url, job));
       const asked = typeof call.input.pages === 'number' ? call.input.pages : 1;
       if (url) {
         const kept = (Array.isArray(run.context.li_urls) ? run.context.li_urls : []).filter((u): u is string => typeof u === 'string' && u !== url);
@@ -938,7 +952,7 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
       const checkpoint = result.code === 'CHECKPOINT';
       setStep(run, call.id, {
         state: failed ? 'failed' : 'done',
-        detail: failed ? (checkpoint ? 'LinkedIn asked for a check' : (result.error ?? 'Did not go through')) : collectSummary(list.rows.length, collected.pages),
+        detail: failed ? (checkpoint ? 'LinkedIn asked for a check' : (result.error ?? 'Did not go through')) : [collectSummary(list.rows.length, collected.pages), inGioSummary(list)].filter(Boolean).join(' \u00b7 '),
         ...(list.rows.length ? { kind: 'list', data: list } : {}),
       });
       const content = failed

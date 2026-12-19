@@ -18,6 +18,9 @@ import {
   collectPagesFrom,
   collectSearchUrl,
   collectedFrom,
+  inGioMatchesFrom,
+  inGioSummary,
+  markInGio,
   collectSummary,
   collectResultFor,
   linkedinIdsInUrl,
@@ -873,6 +876,50 @@ describe('saving people in full (2026-12-18)', () => {
       expect(t.strict).toBe(false)
       expect(agentSystemPrompt({ goal: 'x', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-19', userName: 'Allan' })).toContain('collect_search')
       expect(stepLabel('collect_search', { pages: 4 }, names)).toBe('Reading 4 pages of the search in the background')
+    })
+  })
+
+  describe('people already in Gio (1.3.6)', () => {
+    const C1 = '11111111-1111-4111-8111-111111111111'
+    const C2 = '22222222-2222-4222-8222-222222222222'
+    const people = [
+      { name: 'Ana', linkedin_url: 'https://www.linkedin.com/in/ana' },
+      { name: 'Luis', linkedin_url: 'https://www.linkedin.com/in/luis' },
+      { name: 'Eva', linkedin_url: 'https://www.linkedin.com/in/eva' },
+    ]
+    const job = { id: 'job-1', title: 'SDR', job_code: 'VG-7K3P' }
+    it('keeps only matches for rows on the list, once each, with real ids', () => {
+      const list = pageListFrom({ people }, 'page_1', null, job)
+      const got = inGioMatchesFrom({ people: [
+        { key: 'p1', candidate_id: C1, in_job: true },
+        { key: 'p1', candidate_id: C2, in_job: false },
+        { key: 'p9', candidate_id: C2, in_job: false },
+        { key: 'p2', candidate_id: 'nope', in_job: false },
+        { key: 'p3', candidate_id: C2 },
+      ] }, list)
+      expect(got).toEqual([{ key: 'p1', candidate_id: C1, in_job: true }, { key: 'p3', candidate_id: C2, in_job: false }])
+      expect(inGioMatchesFrom(null, list)).toEqual([])
+      expect(inGioMatchesFrom({ people: 'x' }, list)).toEqual([])
+    })
+    it('marks the rows, counts them and tells the model', () => {
+      const list = markInGio(pageListFrom({ people }, 'page_1', null, job), [{ key: 'p1', candidate_id: C1, in_job: true }, { key: 'p3', candidate_id: C2, in_job: false }])
+      expect(list.rows.map((r) => [r.lane, r.candidate_id, r.in_job ?? null])).toEqual([['gio', C1, true], [null, null, null], ['gio', C2, false]])
+      expect(list.counts.gio).toBe(2)
+      expect(inGioSummary(list)).toBe('2 already in Gio (1 in the job)')
+      const res = collectResultFor(list, { people: [], pages: 1, stopped: null }, 1) as { rows: string[]; summary: string; next: string }
+      expect(res.summary).toBe('3 people from 1 page \u00b7 2 already in Gio (1 in the job)')
+      expect(res.rows[0]).toBe('p1 | Ana | already in the job')
+      expect(res.rows[1]).toBe('p2 | Luis')
+      expect(res.rows[2]).toBe('p3 | Eva | in Gio')
+      expect(res.next).toContain('already in Gio')
+    })
+    it('says nothing when nobody is in Gio, and no job means no in-the-job', () => {
+      const plain = pageListFrom({ people }, 'page_1', null, null)
+      expect(markInGio(plain, [])).toBe(plain)
+      expect(inGioSummary(plain)).toBeNull()
+      const noJob = markInGio(plain, [{ key: 'p2', candidate_id: C1, in_job: true }])
+      expect(noJob.rows[1].in_job).toBeNull()
+      expect(inGioSummary(noJob)).toBe('1 already in Gio')
     })
   })
 })

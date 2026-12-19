@@ -94,6 +94,8 @@ export interface ListRow {
   country: string | null
   /** In the search's places: false when known to be outside them, null when nothing says. */
   in_place: boolean | null
+  /** Already in the list's job (1.3.6): set on page lists by lookup_many; absent on older rows. */
+  in_job?: boolean | null
 }
 
 export interface ListPick {
@@ -1680,18 +1682,73 @@ export function collectSummary(people: number, pages: number): string {
   return `${people} ${people === 1 ? 'person' : 'people'} from ${pages} ${pages === 1 ? 'page' : 'pages'}`
 }
 
+// ---------- who is already in Gio (1.3.6, 2026-12-19) ----------
+// A list Gio read off LinkedIn knows names and profile addresses only. lookup_many asks Gio
+// ATS which of them are already candidates the recruiter can see, and which are already in
+// the list's job, so the card shows Gio's glyph for them and Gio says so.
+
+/** What lookup_many answers per person found. */
+export interface InGioMatch {
+  key: string
+  candidate_id: string
+  in_job: boolean
+}
+
+/** The matches lookup_many sent back, kept to rows the list has. */
+export function inGioMatchesFrom(data: unknown, list: ListData): InGioMatch[] {
+  const keys = new Set(list.rows.map((r) => r.key))
+  const raw = data && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).people) ? ((data as Record<string, unknown>).people as unknown[]) : []
+  const out: InGioMatch[] = []
+  const seen = new Set<string>()
+  for (const m of raw) {
+    if (!m || typeof m !== 'object') continue
+    const x = m as Record<string, unknown>
+    if (typeof x.key !== 'string' || !keys.has(x.key) || seen.has(x.key)) continue
+    if (typeof x.candidate_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(x.candidate_id)) continue
+    seen.add(x.key)
+    out.push({ key: x.key, candidate_id: x.candidate_id, in_job: x.in_job === true })
+  }
+  return out
+}
+
+/** The list with its in-Gio rows marked: lane gio, the candidate, in_job; counts follow. */
+export function markInGio(list: ListData, matches: InGioMatch[]): ListData {
+  if (!matches.length) return list
+  const by = new Map(matches.map((m) => [m.key, m]))
+  const rows = list.rows.map((r) => {
+    const m = by.get(r.key)
+    return m ? { ...r, lane: 'gio', candidate_id: m.candidate_id, in_job: list.job ? m.in_job : null } : r
+  })
+  const gio = rows.filter((r) => r.lane === 'gio').length
+  return { ...list, rows, counts: { ...list.counts, gio } }
+}
+
+/** "12 already in Gio (3 in the job)", or null when nobody is. */
+export function inGioSummary(list: ListData): string | null {
+  const gio = list.rows.filter((r) => r.lane === 'gio').length
+  if (!gio) return null
+  const inJob = list.rows.filter((r) => r.lane === 'gio' && r.in_job === true).length
+  return `${gio} already in Gio${inJob ? ` (${inJob} in the job)` : ''}`
+}
+
+/** A row's tag for the model: in Gio, or already in the list's job. */
+function inGioTag(r: ListRow): string | null {
+  if (r.lane !== 'gio') return null
+  return r.in_job === true ? 'already in the job' : 'in Gio'
+}
+
 /** What the model reads after a collect: the card's rows in one short line each, to pick from. */
 export function collectResultFor(list: ListData, collected: { people: CollectedPerson[]; pages: number; stopped: string | null }, asked: number): Record<string, unknown> {
   const snippets = new Map(collected.people.map((p) => [p.linkedin_url, p.snippet]))
   const out: Record<string, unknown> = {
     project_id: list.project_id,
-    summary: collectSummary(list.rows.length, collected.pages),
-    rows: list.rows.map((r) => [r.key, r.name, r.title, r.location, r.linkedin_url ? snippets.get(r.linkedin_url) : null].filter(Boolean).join(' | ')),
+    summary: [collectSummary(list.rows.length, collected.pages), inGioSummary(list)].filter(Boolean).join(' \u00b7 '),
+    rows: list.rows.map((r) => [r.key, r.name, r.title, r.location, r.linkedin_url ? snippets.get(r.linkedin_url) : null, inGioTag(r)].filter(Boolean).join(' | ')),
   }
   if (collected.stopped) out.stopped_because = collected.stopped
   else if (collected.pages < asked && list.rows.length) out.note = 'The search ran out of pages: that is everyone it has.'
   out.next = list.rows.length
-    ? 'pick_people with this project_id: your best first, a few words each on why (leave out who does not fit, and anyone the brief shows already in the job). Then tell the recruiter in a line or two; save_people only when they want them saved.'
+    ? 'pick_people with this project_id: your best first, a few words each on why (leave out who does not fit, and anyone marked already in the job). Then tell the recruiter in a line or two, saying how many are already in Gio when the summary counts any; save_people only when they want them saved.'
     : 'Loosen one filter (network first, then keywords), say which, and collect again.'
   return out
 }

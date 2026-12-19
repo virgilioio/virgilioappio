@@ -4,6 +4,7 @@
 //   me               who is signed in and which workspace they work in
 //   read_profile     the visible text of a LinkedIn profile -> a structured person
 //   lookup           is this person already in Gio, in which jobs, with what Gio Fit
+//   lookup_many      which people on a list are already in Gio, and already in its job (1.3.6)
 //   jobs / stages    open jobs the caller can see, and a job's plan
 //   add              put the person (or a candidate by id) in the talent pool or a job (and queue Gio Fit);
 //                    with resume (LinkedIn's Save to PDF) the PDF becomes their resume when they have none
@@ -260,6 +261,58 @@ async function handleLookup(ctx: Ctx, body: Json) {
   const candidate = await candidateView(ctx, match.id);
   // A match the caller can't see in Gio reads as not in Gio for them: nothing to open.
   return candidate ? { exists: true, candidate, reasons: match.reasons } : { exists: false };
+}
+
+/** At most this many people in one lookup_many (a list card holds 50). */
+const LOOKUP_MANY_MAX = 50;
+
+/**
+ * lookup_many (1.3.6, 2026-12-19): which people on a list Gio read off LinkedIn are already in
+ * Gio, by the same strong match as lookup, and whether they are already in the list's job.
+ * A match the caller can't see in Gio reads as not in Gio for them, as in lookup.
+ */
+async function handleLookupMany(ctx: Ctx, body: Json) {
+  const raw = Array.isArray(body.people) ? (body.people as Json[]).slice(0, LOOKUP_MANY_MAX) : [];
+  const jobId = typeof body.job_id === 'string' && body.job_id ? body.job_id : null;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const people = raw.map((p) => ({
+    key: str(p?.key),
+    linkedin_url: normalizeLinkedinUrl(str(p?.linkedin_url)),
+    email: str(p?.email),
+    name: str(p?.name),
+    company: str(p?.company),
+  }));
+  const matched: Array<string | null> = new Array(people.length).fill(null);
+  let next = 0;
+  const worker = async () => {
+    while (next < people.length) {
+      const i = next++;
+      const p = people[i];
+      if (!p.key || (!p.linkedin_url && !p.email)) continue;
+      const match = await findExistingCandidate(admin, ctx.tenantId, {
+        candidate_name: p.name, email: p.email, linkedin_url: p.linkedin_url, company_current: p.company,
+      });
+      matched[i] = match?.id ?? null;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, people.length) }, worker));
+  const ids = [...new Set(matched.filter((x): x is string => !!x))];
+  if (!ids.length) return { people: [] };
+  const [{ data: seen }, inJob] = await Promise.all([
+    ctx.user.from('candidates').select('id').in('id', ids).is('deleted_at', null),
+    jobId
+      ? ctx.user.from('job_candidate_associations').select('candidate_id, status').eq('job_id', jobId).in('candidate_id', ids)
+      : Promise.resolve({ data: [] as Array<{ candidate_id: string; status: string | null }> }),
+  ]);
+  const visible = new Set(((seen ?? []) as Array<{ id: string }>).map((c) => c.id));
+  const inThisJob = new Map(((inJob.data ?? []) as Array<{ candidate_id: string; status: string | null }>).map((a) => [a.candidate_id, a.status ?? null]));
+  const out: Array<{ key: string; candidate_id: string; in_job: boolean; job_status: string | null }> = [];
+  people.forEach((p, i) => {
+    const id = matched[i];
+    if (!p.key || !id || !visible.has(id)) return;
+    out.push({ key: p.key, candidate_id: id, in_job: inThisJob.has(id), job_status: inThisJob.get(id) ?? null });
+  });
+  return { people: out };
 }
 
 // ---------- jobs / stages ----------
@@ -890,6 +943,7 @@ serve(async (req) => {
       case 'me': return json(await handleMe(ctx));
       case 'read_profile': return json(await handleReadProfile(body));
       case 'lookup': return json(await handleLookup(ctx, body));
+      case 'lookup_many': return json(await handleLookupMany(ctx, body));
       case 'jobs': return json(await handleJobs(ctx));
       case 'stages': return json(await handleStages(ctx, body));
       case 'add': return json(await handleAdd(ctx, body));
