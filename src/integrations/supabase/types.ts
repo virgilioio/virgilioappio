@@ -13486,12 +13486,60 @@ export type Database = {
         Args: { _tenant_id: string }
         Returns: boolean
       }
+      helper_can_act_on_job: { Args: { p_job: string }; Returns: boolean }
+      helper_mark_activities: {
+        Args: { p_candidate: string; p_job: string }
+        Returns: undefined
+      }
+      helper_move_stage: {
+        Args: { p_candidate: string; p_job: string; p_stage: string }
+        Returns: Json
+      }
       helper_opens_last_hour: { Args: { _user: string }; Returns: number }
       helper_outreach_today: {
         Args: { _action: string; _user: string }
         Returns: number
       }
+      helper_reject: {
+        Args: {
+          p_candidate: string
+          p_email: string
+          p_job: string
+          p_notes: string
+          p_reason: string
+          p_template: string
+        }
+        Returns: Json
+      }
+      helper_reject_preview: {
+        Args: { p_candidates: string[]; p_job: string }
+        Returns: Json
+      }
+      helper_rejection_sender: { Args: { p_job: string }; Returns: string }
+      helper_rejection_template: {
+        Args: { p_job: string; p_reason: string; p_template: string }
+        Returns: string
+      }
+      helper_restore: {
+        Args: { p_candidate: string; p_job: string }
+        Returns: Json
+      }
       helper_runs_today: { Args: { _user: string }; Returns: number }
+      helper_scorecards_owed: {
+        Args: { p_association: string; p_stage: string }
+        Returns: number
+      }
+      helper_stage_name: { Args: { p_stage: string }; Returns: string }
+      helper_undo_move: {
+        Args: {
+          p_back_to: string
+          p_candidate: string
+          p_entered_at: string
+          p_job: string
+          p_moved_to: string
+        }
+        Returns: Json
+      }
       hire_offer_for: {
         Args: { p_candidate: string; p_job: string; p_opening: string }
         Returns: string
