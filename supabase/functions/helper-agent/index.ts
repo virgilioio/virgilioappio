@@ -42,6 +42,8 @@ import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
   addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, inGioMatchesFrom, inGioSummary, markInGio, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
+  commentWithMentions, gioPageFrom, idList, moveSummary, rejectAnswerFrom, rejectCardFrom, rejectSummary, emailWhen, FREE_MOVES,
+  type PendingReject, type StepUndo, type MoveUndoItem, type Teammate, type GioPage,
   type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type TaggedSearch, type Usage, searchBrief,
 } from "../_shared/helperAgent.ts";
 import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
@@ -368,7 +370,8 @@ function pageNow(run: RunRecord): PageNow {
     return { kind: 'profile', title, person_name: person?.name ?? null, person_line: role || null, in_gio_name: inGio?.name ?? null };
   }
   const kind = kindRaw === 'search' || kindRaw === 'linkedin' || kindRaw === 'gio' || kindRaw === 'other' ? kindRaw : 'none';
-  return { kind, title, person_name: null, person_line: null, in_gio_name: null };
+  const gio = kind === 'gio' ? ((run.context.gio_page as GioPage | null | undefined) ?? null) : null;
+  return { kind, title, person_name: null, person_line: null, in_gio_name: null, ...(gio ? { gio } : {}) };
 }
 
 /**
@@ -395,8 +398,32 @@ async function applyPage(ctx: Ctx, run: RunRecord, raw: Json | null) {
     const r = await callApi(ctx, 'lookup', { linkedin_url, email: person?.email ?? null, name: person?.name ?? null, company: person?.current_company ?? null });
     if (r.ok && r.data.exists === true) inGio = liteCandidate(r.data.candidate as Json | undefined);
   }
+  // On a Gio ATS page (2026-12-21): the job and candidate it shows, named once per page.
+  const gioAt = kind === 'gio' ? gioPageFrom(raw.page_url) : null;
+  let gioPage: GioPage | null = null;
+  if (gioAt) {
+    const was = before.gio_page as GioPage | null | undefined;
+    if (was && was.job_id === gioAt.job_id && was.candidate_id === gioAt.candidate_id) gioPage = was;
+    else {
+      gioPage = { ...gioAt };
+      if (gioAt.job_id) {
+        const { data: job } = await ctx.user.from('jobs').select('title').eq('id', gioAt.job_id).maybeSingle();
+        const t = (job as { title?: string } | null)?.title;
+        if (t) gioPage.job_title = cutText(t, 120);
+        else gioPage.job_id = null;
+      }
+      if (gioAt.candidate_id) {
+        const r = await callApi(ctx, 'lookup', { candidate_id: gioAt.candidate_id });
+        const c = r.ok ? liteCandidate(r.data.candidate as Json | undefined) : null;
+        if (c) gioPage.candidate_name = c.name;
+        else gioPage.candidate_id = null;
+      }
+      if (!gioPage.job_id && !gioPage.candidate_id) gioPage = null;
+    }
+  }
   run.context = {
     ...before,
+    gio_page: gioPage,
     person: person && person.name ? person : samePerson ? before.person ?? null : null,
     linkedin_url,
     in_gio: inGio,
@@ -463,6 +490,8 @@ interface ToolOutcome {
   list?: ListData;
   /** Someone saved: the panel's "added to Gio ATS" toast. */
   added?: StepAdded;
+  /** What the step changed in Gio ATS, for the panel's Undo (2026-12-21). */
+  undo?: StepUndo;
 }
 
 /** Gio's working tab as the last browser step left it (phase 2). */
@@ -759,6 +788,85 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       const c = liteCandidate(r.data.candidate as Json | undefined);
       if (c) data.candidate = { email: c.email, phone: c.phone, title: c.title, company: c.company };
       return { data, error: false };
+    }
+    case 'move_candidates': {
+      const ids = idList(input.candidate_ids);
+      if (typeof input.job_id !== 'string' || typeof input.stage_id !== 'string' || !ids.length) return { data: { error: 'job_id, stage_id and candidate_ids are needed.' }, error: true };
+      const r = await callApi(ctx, 'pipe_move', { job_id: input.job_id, stage_id: input.stage_id, candidate_ids: ids });
+      if (!r.ok) return { data: r.data, error: true };
+      const rows = (Array.isArray(r.data.results) ? r.data.results : []) as Json[];
+      const moved = rows.filter((x) => !x.error && !x.unchanged && typeof x.from_stage_id === 'string');
+      const already = rows.filter((x) => x.unchanged === true);
+      const held = rows.filter((x) => x.code === 'GHA04');
+      const failed = rows.filter((x) => x.error && x.code !== 'GHA04');
+      const stageName = String(moved[0]?.to_stage_name ?? already[0]?.to_stage_name ?? 'the stage');
+      if (moved.length) {
+        // Only the first five moves of a conversation are free; past them a "move" OK pays for each.
+        const paid = Math.max(0, moved.length - Math.max(0, FREE_MOVES - run.usage.moves));
+        run.usage = { ...run.usage, moves: run.usage.moves + moved.length };
+        if (gate.permission && paid) run.permissions = spendPermission(run.permissions, gate.permission.id, paid);
+      }
+      const items: MoveUndoItem[] = moved.map((x) => ({
+        candidate_id: String(x.candidate_id), name: String(x.candidate_name ?? 'Unnamed candidate'),
+        moved_to: String(x.to_stage_id), back_to: String(x.from_stage_id), entered_at: typeof x.from_entered_at === 'string' ? x.from_entered_at : null,
+      }));
+      const automations = [...new Set(moved.flatMap((x) => (Array.isArray(x.stage_automations) ? x.stage_automations : []).filter((a): a is string => typeof a === 'string')))];
+      const data: Json = {
+        summary: moveSummary(moved.length, stageName, held.length, failed.length, already.length),
+        moved: moved.map((x) => ({ name: x.candidate_name, from: x.from_stage_name, to: x.to_stage_name })),
+        already: already.map((x) => x.candidate_name),
+        needs_scorecard: held.map((x) => ({ candidate_id: x.candidate_id, why: x.error })),
+        failed: failed.map((x) => ({ candidate_id: x.candidate_id, why: x.error })),
+        ...(automations.length ? { stage_automations: automations, note: `Moving into ${stageName} starts its automations: ${automations.join(', ')}.` } : {}),
+        undo_note: 'The recruiter has Undo on this step in the panel; never move them back yourself unless asked.',
+      };
+      return { data, error: !moved.length && !already.length, ...(items.length ? { undo: { kind: 'move', job_id: input.job_id, items } } : {}) };
+    }
+    case 'restore_candidate': {
+      if (typeof input.job_id !== 'string' || typeof input.candidate_id !== 'string') return { data: { error: 'job_id and candidate_id are needed.' }, error: true };
+      const r = await callApi(ctx, 'pipe_restore', { job_id: input.job_id, candidate_ids: [input.candidate_id] });
+      if (!r.ok) return { data: r.data, error: true };
+      const row = ((Array.isArray(r.data.results) ? r.data.results : [])[0] ?? {}) as Json;
+      if (row.error) return { data: { error: row.error }, error: true };
+      const who = String(row.candidate_name ?? 'them');
+      const summary = `Restored ${who} to ${row.stage_name ?? 'their stage'}${row.email_cancelled ? ' \u00b7 rejection email cancelled' : ''}`;
+      return { data: { summary, restored: who, stage: row.stage_name ?? null, email_cancelled: row.email_cancelled === true }, error: false };
+    }
+    case 'add_comment': {
+      const text = typeof input.text === 'string' ? input.text.trim() : '';
+      if (typeof input.candidate_id !== 'string' || !text) return { data: { error: 'candidate_id and text are needed.' }, error: true };
+      let team: Teammate[] = [];
+      const wants = Array.isArray(input.mention) && input.mention.length > 0;
+      if (wants) {
+        // The same people the comment box's "@" menu offers for this candidate.
+        const { data: people } = await ctx.user.rpc('comment_people', { _candidate_id: input.candidate_id });
+        team = ((people ?? []) as Array<{ user_id?: string; name?: string }>).filter((p) => p.user_id && p.name).map((p) => ({ id: p.user_id!, name: p.name! }));
+      }
+      const { content, tagged, unmatched } = commentWithMentions(cutText(text, 4000), input.mention, team);
+      const jobId = typeof input.job_id === 'string' && input.job_id ? input.job_id : null;
+      const r = await callApi(ctx, 'pipe_comment', { candidate_id: input.candidate_id, job_id: jobId, content, private: input.private === true });
+      if (!r.ok || typeof r.data.comment_id !== 'string') return { data: { error: typeof r.data.error === 'string' ? r.data.error : 'Couldn\u2019t post the comment.' }, error: true };
+      const summary = tagged.length ? `Commented, tagging ${tagged.map((t) => t.name).join(', ')}` : input.private === true ? 'Commented (private)' : 'Commented';
+      const data: Json = { summary, posted: true, tagged: tagged.map((t) => t.name), ...(unmatched.length ? { not_tagged: unmatched, why: 'No single teammate on this candidate has that name; the comment went without tagging them.' } : {}) };
+      if (input.private === true && tagged.length) data.note = 'A comment that tags someone can\u2019t be private, so it went to the team.';
+      return { data, error: false, undo: { kind: 'comment', ids: [r.data.comment_id] } };
+    }
+    case 'add_tag': {
+      const ids = idList(input.candidate_ids);
+      const tag = typeof input.tag === 'string' ? input.tag.trim() : '';
+      if (!tag || !ids.length) return { data: { error: 'tag and candidate_ids are needed.' }, error: true };
+      const r = await callApi(ctx, 'pipe_tag', { tag, candidate_ids: ids });
+      if (!r.ok || typeof r.data.tag_id !== 'string') return { data: { error: typeof r.data.error === 'string' ? r.data.error : 'Couldn\u2019t tag them.' }, error: true };
+      const added = (Array.isArray(r.data.added) ? r.data.added : []).filter((x): x is string => typeof x === 'string');
+      const already = Array.isArray(r.data.already) ? r.data.already.length : 0;
+      const name = String(r.data.tag);
+      const bits = [added.length === 1 ? `Tagged 1 person ${name}` : `Tagged ${added.length} people ${name}`];
+      if (already) bits.push(`${already} already had it`);
+      return {
+        data: { summary: bits.join(' \u00b7 '), tag: name, tag_made: r.data.made === true, tagged: added.length, already },
+        error: false,
+        ...(added.length ? { undo: { kind: 'tag', tag_id: r.data.tag_id, tag: name, candidate_ids: added } } : {}),
+      };
     }
     default:
       return { data: { error: `Unknown tool ${name}.` }, error: true };
@@ -1083,7 +1191,51 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
 }
 
 /** One stretch of work on a run; the run is saved as it goes and released at the end. */
-async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null; choice?: number | null } | null, browserResults: unknown = null) {
+/**
+ * The recruiter pressed Reject (with who, why and the email as they left the card) or Skip.
+ * Only what the card offered goes through; the database checks everything again.
+ */
+async function answerReject(ctx: Ctx, run: RunRecord, pending: PendingReject, yes: boolean, raw: unknown): Promise<void> {
+  const reply = (content: Json) => {
+    run.messages = [...run.messages, { role: 'user', content: [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify(content) }] }];
+    run.pending = null;
+    run.status = 'running';
+  };
+  if (!yes) {
+    setStep(run, pending.id, { state: 'answered', detail: 'Skipped' });
+    reply({ result: 'skipped', rule: 'The recruiter chose not to reject them. Do not offer to reject them again in this conversation unless they ask.' });
+    return;
+  }
+  const a = rejectAnswerFrom(raw, pending);
+  if (a.ok === false) {
+    await saveRun(run, true);
+    throw new Refusal(a.why, 400, 'BAD_ANSWER');
+  }
+  setStep(run, pending.id, { state: 'running', detail: 'Rejecting' });
+  await saveRun(run);
+  const r = await callApi(ctx, 'pipe_reject', { job_id: pending.job_id, candidate_ids: a.candidate_ids, reason_id: a.reason_id, template_id: a.template_id, email: a.email, note: a.note }, 120_000);
+  const rows = (r.ok && Array.isArray(r.data.results) ? r.data.results : []) as Json[];
+  const nameOf = (id: unknown) => pending.people.find((p) => p.candidate_id === id)?.name ?? 'Unnamed candidate';
+  const done = rows.filter((x) => !x.error);
+  const failed = r.ok ? rows.filter((x) => x.error) : a.candidate_ids.map((id) => ({ candidate_id: id, error: typeof r.data.error === 'string' ? r.data.error : 'Gio ATS didn\u2019t answer.' }) as Json);
+  const leftOut = pending.people.filter((p) => !a.candidate_ids.includes(p.candidate_id)).map((p) => p.name);
+  const reason = pending.reasons.find((x) => x.id === a.reason_id)?.name ?? null;
+  const undo: StepUndo | undefined = done.length ? { kind: 'reject', job_id: pending.job_id, items: done.map((x) => ({ candidate_id: String(x.candidate_id), name: nameOf(x.candidate_id) })) } : undefined;
+  setStep(run, pending.id, { state: done.length ? 'done' : 'failed', detail: rejectSummary(done.length, failed.length, a.email), ...(undo ? { undo } : {}) });
+  const cancelled = typeof r.data.interviews_cancelled === 'number' ? r.data.interviews_cancelled : 0;
+  const toCancel = typeof r.data.interviews_to_cancel === 'number' ? r.data.interviews_to_cancel : 0;
+  reply({
+    rejected: done.map((x) => nameOf(x.candidate_id)),
+    reason,
+    email: a.email === 'none' ? 'no rejection email' : `rejection email goes out ${emailWhen(a.email)} from ${pending.sender ?? 'the job\u2019s sender'}`,
+    ...(failed.length ? { failed: failed.map((x) => ({ name: nameOf(x.candidate_id), why: x.error })) } : {}),
+    ...(leftOut.length ? { left_out_by_recruiter: leftOut, rule: 'The recruiter took these off the card: leave them as they are.' } : {}),
+    ...(toCancel ? { interviews_cancelled: cancelled, interviews_not_cancelled: toCancel - cancelled } : {}),
+    undo_note: 'The recruiter has Undo on this step in the panel. Restore someone yourself only when asked.',
+  });
+}
+
+async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null; choice?: number | null } | null, browserResults: unknown = null, rejectRaw: unknown = null) {
   if (run.pending && run.pending.kind === 'ask') {
     if (!answer) {
       await saveRun(run, true);
@@ -1108,6 +1260,13 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
       await saveRun(run, true);
       return { run: viewOf(run), continue: false };
     }
+    await saveRun(run);
+  } else if (run.pending && run.pending.kind === 'reject') {
+    if (!answer) {
+      await saveRun(run, true);
+      return { run: viewOf(run), continue: false };
+    }
+    await answerReject(ctx, run, run.pending, answer.yes, rejectRaw);
     await saveRun(run);
   } else if (run.pending && run.pending.kind === 'browser') {
     if (!browserResults) {
@@ -1177,8 +1336,26 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     const results: HeldResult[] = [];
     let ask: { id: string; input: Json } | null = null;
     let send: BrowserCall | null = null;
+    let reject: { id: string; input: Json; card: Omit<PendingReject, 'kind' | 'id' | 'held'> } | null = null;
     const browserCalls: BrowserCall[] = [];
     for (const u of uses) {
+      if (u.name === 'reject_candidates') {
+        // A rejection is a card the recruiter answers (2026-12-21): one per round, never straight through.
+        const refuse = (why: string) => results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: why }), is_error: true });
+        const ids = idList(u.input.candidate_ids);
+        if (reject) refuse('One rejection card at a time; call this again once the first is answered.');
+        else if (typeof u.input.job_id !== 'string' || !ids.length) refuse('job_id and candidate_ids are needed.');
+        else {
+          const r = await callApi(ctx, 'pipe_reject_preview', { job_id: u.input.job_id, candidate_ids: ids });
+          if (!r.ok || !r.data.preview) refuse(typeof r.data.error === 'string' ? r.data.error : 'Gio ATS didn\u2019t answer. Try again in a moment.');
+          else {
+            const c = rejectCardFrom(r.data.preview, u.input);
+            if (c.ok === false) refuse(c.why);
+            else reject = { id: u.id, input: u.input, card: c.card };
+          }
+        }
+        continue;
+      }
       if (u.name === 'ask_user') {
         ask = ask ?? { id: u.id, input: u.input };
         if (ask.id !== u.id) results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'One question at a time; ask this after the first is answered.' }), is_error: true });
@@ -1276,7 +1453,7 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         : outcome.data.refused === 'permission_needed'
           ? 'Needs your OK'
           : stepDetail(u.name, u.input, outcome.data, names);
-      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail, ...(outcome.list ? { kind: 'list', data: outcome.list } : {}), ...(outcome.added ? { added: outcome.added } : {}) });
+      setStep(run, step.id, { state: outcome.error ? 'failed' : 'done', detail, ...(outcome.list ? { kind: 'list', data: outcome.list } : {}), ...(outcome.added ? { added: outcome.added } : {}), ...(outcome.undo ? { undo: outcome.undo } : {}) });
       results.push({ type: 'tool_result', tool_use_id: u.id, content: toolResultText(outcome.data), ...(outcome.error ? { is_error: true } : {}) });
     }
     if (ask) {
@@ -1284,9 +1461,19 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
       for (const c of [...browserCalls, ...(send ? [send] : [])]) {
         results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
       }
+      if (reject) results.push({ type: 'tool_result', tool_use_id: reject.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
       const q = askFromInput(ask.input);
       pushStep(run, { id: ask.id, kind: 'ask', label: q.question, detail: q.detail, state: 'waiting' });
       run.pending = { kind: 'ask', id: ask.id, question: q.question, detail: q.detail, permission: q.permission, count: q.count, options: q.options, other_label: q.other_label, held: results };
+      run.status = 'waiting';
+      break;
+    }
+    if (reject) {
+      for (const c of [...browserCalls, ...(send ? [send] : [])]) {
+        results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: one thing at a time; the rejection card goes first.' }), is_error: true });
+      }
+      pushStep(run, { id: reject.id, kind: 'tool', label: stepLabel('reject_candidates', reject.input, names), detail: 'Waiting for your word', state: 'waiting' });
+      run.pending = { kind: 'reject', id: reject.id, ...reject.card, held: results };
       run.status = 'waiting';
       break;
     }
@@ -1379,8 +1566,8 @@ async function handleMessage(ctx: Ctx, body: Json) {
   const head: unknown[] = [];
   if (run.pending) {
     // The recruiter wrote instead of answering or running the steps: everything waiting closes without a yes.
-    if (run.pending.kind === 'ask' || run.pending.kind === 'send') {
-      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'send' ? 'Skipped: you wrote instead' : `Replied: ${cutText(text, 200)}` });
+    if (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject') {
+      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'ask' ? `Replied: ${cutText(text, 200)}` : 'Skipped: you wrote instead' });
     } else {
       for (const c of run.pending.calls) setStep(run, c.id, { state: 'failed', detail: 'Not run: you wrote first' });
     }
@@ -1416,7 +1603,7 @@ async function handleStep(ctx: Ctx, body: Json) {
     if (existing.status === 'running' || existing.status === 'waiting') throw new Refusal('Gio is still working on this conversation.', 409, 'BUSY');
     return { run: viewOf(existing), continue: false };
   }
-  const waitingOnAnswer = run.pending && (run.pending.kind === 'ask' || run.pending.kind === 'send');
+  const waitingOnAnswer = run.pending && (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject');
   if (answer && (!waitingOnAnswer || (typeof raw?.id === 'string' && raw.id !== (run.pending as { id: string }).id))) {
     await saveRun(run, true);
     throw new Refusal('That question is not waiting any more.', 409, 'NOT_WAITING');
@@ -1426,7 +1613,7 @@ async function handleStep(ctx: Ctx, body: Json) {
     await saveRun(run, true);
     throw new Refusal('No browser steps are waiting.', 409, 'NOT_WAITING');
   }
-  return await agentStep(ctx, run, answer, browserResults);
+  return await agentStep(ctx, run, answer, browserResults, raw?.reject ?? null);
 }
 
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
@@ -1468,6 +1655,67 @@ async function handleNote(ctx: Ctx, body: Json) {
     .eq('user_id', ctx.caller.userId);
   if (error) console.error('[helper-agent] note failed:', error.message);
   return { run: viewOf({ ...run, steps: [...run.steps, step] }), continue: false };
+}
+
+/**
+ * The panel's Undo on a step that changed Gio ATS (2026-12-21): it puts back only what that
+ * step did (moves back with their stage dates, rejections restored with their emails
+ * cancelled, Gio's comment taken back, the tag off the people it went on), once.
+ */
+async function handleUndo(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  const stepId = typeof body.step_id === 'string' ? body.step_id : null;
+  if (!runId || !stepId) throw new Refusal('run_id and step_id are needed.', 400, 'BAD_REQUEST');
+  const run = await claimRun(ctx, runId, ALL_STATUSES);
+  if (!run) {
+    await loadRun(ctx, runId);
+    throw new Refusal('Gio is working in this conversation. Undo goes through as soon as it finishes this step.', 409, 'BUSY');
+  }
+  const step = run.steps.find((st) => st.id === stepId);
+  const undo = step?.undo;
+  if (!step || !undo || step.undone) {
+    await saveRun(run, true);
+    throw new Refusal('There is nothing to undo on that step.', 409, 'NOT_UNDOABLE');
+  }
+  let r: { ok: boolean; data: Json };
+  let back = 0;
+  let total = 0;
+  let stuck: string[] = [];
+  const rowsOf = (d: Json) => (Array.isArray(d.results) ? d.results : []) as Json[];
+  if (undo.kind === 'move') {
+    r = await callApi(ctx, 'pipe_undo_move', { job_id: undo.job_id, items: undo.items });
+    const rows = rowsOf(r.data);
+    total = undo.items.length;
+    back = rows.filter((x) => !x.error).length;
+    stuck = rows.filter((x) => x.error).map((x) => undo.items.find((i) => i.candidate_id === x.candidate_id)?.name ?? 'Someone');
+  } else if (undo.kind === 'reject') {
+    r = await callApi(ctx, 'pipe_restore', { job_id: undo.job_id, candidate_ids: undo.items.map((i) => i.candidate_id) });
+    const rows = rowsOf(r.data);
+    total = undo.items.length;
+    back = rows.filter((x) => !x.error).length;
+    stuck = rows.filter((x) => x.error).map((x) => undo.items.find((i) => i.candidate_id === x.candidate_id)?.name ?? 'Someone');
+  } else if (undo.kind === 'comment') {
+    r = await callApi(ctx, 'pipe_uncomment', { ids: undo.ids });
+    total = undo.ids.length;
+    back = typeof r.data.removed === 'number' ? r.data.removed : 0;
+  } else {
+    r = await callApi(ctx, 'pipe_untag', { tag_id: undo.tag_id, candidate_ids: undo.candidate_ids });
+    total = undo.candidate_ids.length;
+    back = typeof r.data.removed === 'number' ? r.data.removed : 0;
+  }
+  if (!r.ok || (r.data.error && !back)) {
+    await saveRun(run, true);
+    throw new Refusal('Couldn\u2019t undo that. Try again in a moment.', 502, 'UNDO_FAILED');
+  }
+  const what = undo.kind === 'move' ? 'moved back' : undo.kind === 'reject' ? 'restored' : undo.kind === 'comment' ? 'comment taken back' : `tag ${undo.tag} taken off`;
+  let detail = undo.kind === 'comment' || undo.kind === 'tag' ? `Undone \u00b7 ${what}` : back === total ? `Undone \u00b7 ${back === 1 ? '1 person' : `${back} people`} ${what}` : `Undone for ${back} of ${total}`;
+  if (stuck.length) detail += ` \u00b7 ${stuck.slice(0, 3).join(', ')}${stuck.length > 3 ? ` and ${stuck.length - 3} more` : ''} had changed since`;
+  if (undo.kind === 'reject' && back) detail += ' \u00b7 interviews that were cancelled stay cancelled';
+  setStep(run, step.id, { undone: true, detail });
+  const notes = (Array.isArray(run.context.notes) ? run.context.notes : []).filter((n): n is string => typeof n === 'string');
+  run.context = { ...run.context, notes: [...notes, cutText(`The recruiter pressed Undo on "${step.label}": ${detail}.`, 300)].slice(-NOTES_MAX) };
+  await saveRun(run, true);
+  return { run: viewOf(run), continue: false };
 }
 
 async function handleStop(ctx: Ctx, body: Json) {
@@ -1600,6 +1848,7 @@ serve(async (req) => {
       case 'step': return json(await handleStep(ctx, body));
       case 'note': return json(await handleNote(ctx, body));
       case 'save_reserve': return json(await handleSaveReserve(ctx, body));
+      case 'undo': return json(await handleUndo(ctx, body));
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));
       case 'list': return json(await handleList(ctx));

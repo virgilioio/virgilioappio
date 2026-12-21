@@ -957,6 +957,191 @@ async function handleFindOpen(ctx: Ctx, body: Json) {
 
 // ---------- router ----------
 
+// ---------- acting in Gio ATS (2026-12-21) ----------
+//
+// Gio Helper moves, rejects, restores, comments and tags through these, in the caller's own
+// name: the helper_* database functions and the comment and tag tables' own row rules decide
+// what they may do, as in the app. Nothing here removes a record, except Undo taking back a
+// comment or tag Gio Helper just made, which the recruiter presses.
+
+const PIPE_IDS_MAX = 50;
+const uuidOk = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const idsFrom = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.filter(uuidOk).map((x) => x.toLowerCase()))].slice(0, PIPE_IDS_MAX) : []);
+
+/** A refusal from a helper_* function, in its own words (they are written for people), with its code. */
+function rpcRefusal(error: { message?: string; code?: string } | null): { error: string; code: string } {
+  const code = error?.code ?? 'FAILED';
+  const known = /^GHA0\d$/.test(code) || code === '28000';
+  return { error: known && error?.message ? error.message : 'Gio ATS didn\'t take that. Try again in a moment.', code };
+}
+
+async function handlePipeMove(ctx: Ctx, body: Json) {
+  const jobId = body.job_id;
+  const stageId = body.stage_id;
+  const ids = idsFrom(body.candidate_ids);
+  if (!uuidOk(jobId) || !uuidOk(stageId) || !ids.length) throw new Refusal('Name the job, the stage and who moves.', 400, 'BAD_REQUEST');
+  const results: Json[] = [];
+  for (const id of ids) {
+    const { data, error } = await ctx.user.rpc('helper_move_stage', { p_job: jobId, p_candidate: id, p_stage: stageId });
+    if (error) {
+      if (!/^GHA0\d$/.test(error.code ?? '')) console.error('[chrome-extension-api] move failed:', error.code, error.message);
+      results.push({ candidate_id: id, ...rpcRefusal(error) });
+    } else results.push({ candidate_id: id, ...((data ?? {}) as Json) });
+  }
+  return { results };
+}
+
+async function handlePipeUndoMove(ctx: Ctx, body: Json) {
+  const jobId = body.job_id;
+  if (!uuidOk(jobId) || !Array.isArray(body.items)) throw new Refusal('Name the job and the moves to put back.', 400, 'BAD_REQUEST');
+  const results: Json[] = [];
+  for (const raw of (body.items as Json[]).slice(0, PIPE_IDS_MAX)) {
+    const it = (raw ?? {}) as Json;
+    if (!uuidOk(it.candidate_id) || !uuidOk(it.moved_to) || !uuidOk(it.back_to)) continue;
+    const { data, error } = await ctx.user.rpc('helper_undo_move', {
+      p_job: jobId, p_candidate: it.candidate_id, p_moved_to: it.moved_to, p_back_to: it.back_to,
+      p_entered_at: typeof it.entered_at === 'string' ? it.entered_at : null,
+    });
+    results.push(error ? { candidate_id: it.candidate_id, ...rpcRefusal(error) } : { candidate_id: it.candidate_id, ...((data ?? {}) as Json) });
+  }
+  return { results };
+}
+
+async function handlePipeRejectPreview(ctx: Ctx, body: Json) {
+  const ids = idsFrom(body.candidate_ids);
+  if (!uuidOk(body.job_id) || !ids.length) throw new Refusal('Name the job and who.', 400, 'BAD_REQUEST');
+  const { data, error } = await ctx.user.rpc('helper_reject_preview', { p_job: body.job_id, p_candidates: ids });
+  if (error) return rpcRefusal(error);
+  return { preview: data };
+}
+
+async function handlePipeReject(ctx: Ctx, body: Json) {
+  const ids = idsFrom(body.candidate_ids);
+  const email = body.email === 'soon' || body.email === 'morning' ? body.email : 'none';
+  if (!uuidOk(body.job_id) || !ids.length || !uuidOk(body.reason_id)) throw new Refusal('Name the job, who and the reason.', 400, 'BAD_REQUEST');
+  const note = typeof body.note === 'string' ? body.note.slice(0, 1000) : null;
+  const template = uuidOk(body.template_id) ? body.template_id : null;
+  const results: Json[] = [];
+  const interviews: string[] = [];
+  for (const id of ids) {
+    const { data, error } = await ctx.user.rpc('helper_reject', {
+      p_job: body.job_id, p_candidate: id, p_reason: body.reason_id, p_notes: note, p_email: email, p_template: template,
+    });
+    if (error) {
+      if (!/^GHA0\d$/.test(error.code ?? '')) console.error('[chrome-extension-api] reject failed:', error.code, error.message);
+      results.push({ candidate_id: id, ...rpcRefusal(error) });
+      continue;
+    }
+    const r = (data ?? {}) as Json;
+    results.push({ candidate_id: id, ...r });
+    for (const b of Array.isArray(r.interviews_to_cancel) ? r.interviews_to_cancel : []) if (uuidOk(b)) interviews.push(b);
+  }
+  // As the Reject dialog does: upcoming interviews are cancelled through cancel-booking, best effort.
+  let cancelled = 0;
+  for (const bookingId of interviews) {
+    try {
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/cancel-booking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: ANON_KEY, Authorization: ctx.authHeader },
+        body: JSON.stringify({ booking_id: bookingId, reason: 'Candidate rejected' }),
+      });
+      if (res.ok) cancelled += 1;
+      else console.error('[chrome-extension-api] cancel-booking answered', res.status);
+      await res.body?.cancel();
+    } catch (err) {
+      console.error('[chrome-extension-api] cancel-booking failed:', err instanceof Error ? err.message : err);
+    }
+  }
+  return { results, interviews_cancelled: cancelled, interviews_to_cancel: interviews.length };
+}
+
+async function handlePipeRestore(ctx: Ctx, body: Json) {
+  const ids = body.candidate_ids !== undefined ? idsFrom(body.candidate_ids) : uuidOk(body.candidate_id) ? [body.candidate_id.toLowerCase()] : [];
+  if (!uuidOk(body.job_id) || !ids.length) throw new Refusal('Name the job and who.', 400, 'BAD_REQUEST');
+  const results: Json[] = [];
+  for (const id of ids) {
+    const { data, error } = await ctx.user.rpc('helper_restore', { p_job: body.job_id, p_candidate: id });
+    results.push(error ? { candidate_id: id, ...rpcRefusal(error) } : { candidate_id: id, ...((data ?? {}) as Json) });
+  }
+  return { results };
+}
+
+async function handlePipeComment(ctx: Ctx, body: Json) {
+  const content = typeof body.content === 'string' ? body.content.trim().slice(0, 5000) : '';
+  if (!uuidOk(body.candidate_id) || !content) throw new Refusal('Name the candidate and what to say.', 400, 'BAD_REQUEST');
+  const jobId = uuidOk(body.job_id) ? body.job_id : null;
+  let org = ctx.organizationId;
+  if (jobId) {
+    const { data: job } = await ctx.user.from('jobs').select('organization_id').eq('id', jobId).maybeSingle();
+    if (!job) return { error: 'That job isn\'t one you can open.', code: 'GHA01' };
+    org = (job as { organization_id?: string }).organization_id ?? org;
+  }
+  const tagged = /@\[[^\]\n]+\]\(user:[0-9a-f-]{36}\)/i.test(content);
+  const { data: who } = await admin.auth.admin.getUserById(ctx.caller.userId);
+  const { data, error } = await ctx.user
+    .from('candidate_comments')
+    .insert({
+      candidate_id: body.candidate_id,
+      job_id: jobId,
+      organization_id: org,
+      content,
+      is_private: body.private === true && !tagged,
+      author_id: ctx.caller.userId,
+      author_email: who?.user?.email ?? '',
+    })
+    .select('id')
+    .single();
+  if (error || !data) {
+    console.error('[chrome-extension-api] comment failed:', error?.code, error?.message);
+    return { error: 'Couldn\'t post the comment on that candidate.', code: error?.code ?? 'FAILED' };
+  }
+  return { comment_id: (data as { id: string }).id };
+}
+
+async function handlePipeUncomment(ctx: Ctx, body: Json) {
+  const ids = idsFrom(body.ids);
+  if (!ids.length) throw new Refusal('Name the comments.', 400, 'BAD_REQUEST');
+  // The row rule lets only the author take a comment back.
+  const { data, error } = await ctx.user.from('candidate_comments').delete().in('id', ids).eq('author_id', ctx.caller.userId).select('id');
+  if (error) return { error: 'Couldn\'t take the comment back.', code: error.code ?? 'FAILED' };
+  return { removed: (data ?? []).length };
+}
+
+async function handlePipeTag(ctx: Ctx, body: Json) {
+  const name = typeof body.tag === 'string' ? body.tag.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  const ids = idsFrom(body.candidate_ids);
+  if (!name || !ids.length) throw new Refusal('Name the tag and who.', 400, 'BAD_REQUEST');
+  const { data: existing } = await ctx.user.from('tags').select('id, name').eq('tenant_id', ctx.tenantId).ilike('name', name.replace(/[%_\\]/g, (c) => `\\${c}`)).limit(1);
+  let tag = ((existing ?? []) as Array<{ id: string; name: string }>)[0] ?? null;
+  let made = false;
+  if (!tag) {
+    const { data, error } = await ctx.user.from('tags').insert({ tenant_id: ctx.tenantId, name, color: '#6F3FF5', created_by: ctx.caller.userId }).select('id, name').single();
+    if (error || !data) return { error: 'Couldn\'t make that tag.', code: error?.code ?? 'FAILED' };
+    tag = data as { id: string; name: string };
+    made = true;
+  }
+  // Only people Gio Helper tags now go in Undo: someone who had the tag keeps it.
+  const { data: had } = await ctx.user.from('candidate_tags').select('candidate_id').eq('tag_id', tag.id).in('candidate_id', ids);
+  const already = new Set(((had ?? []) as Array<{ candidate_id: string }>).map((r) => r.candidate_id));
+  const fresh = ids.filter((id) => !already.has(id));
+  if (fresh.length) {
+    const { error } = await ctx.user.from('candidate_tags').upsert(
+      fresh.map((id) => ({ candidate_id: id, tag_id: tag!.id, tenant_id: ctx.tenantId, tagged_by: ctx.caller.userId })),
+      { onConflict: 'candidate_id,tag_id', ignoreDuplicates: true },
+    );
+    if (error) return { error: 'Couldn\'t tag them.', code: error.code ?? 'FAILED' };
+  }
+  return { tag_id: tag.id, tag: tag.name, made, added: fresh, already: [...already] };
+}
+
+async function handlePipeUntag(ctx: Ctx, body: Json) {
+  const ids = idsFrom(body.candidate_ids);
+  if (!uuidOk(body.tag_id) || !ids.length) throw new Refusal('Name the tag and who.', 400, 'BAD_REQUEST');
+  const { data, error } = await ctx.user.from('candidate_tags').delete().eq('tag_id', body.tag_id).in('candidate_id', ids).select('candidate_id');
+  if (error) return { error: 'Couldn\'t take the tag off.', code: error.code ?? 'FAILED' };
+  return { removed: (data ?? []).length };
+}
+
 serve(async (req) => {
   const pre = handlePreflight(req);
   if (pre) return pre;
@@ -1006,6 +1191,15 @@ serve(async (req) => {
       case 'find_link': return json(await handleFindLink(ctx, body));
       case 'find_open': return json(await handleFindOpen(ctx, body));
       case 'searches': return json(await handleSearches(ctx));
+      case 'pipe_move': return json(await handlePipeMove(ctx, body));
+      case 'pipe_undo_move': return json(await handlePipeUndoMove(ctx, body));
+      case 'pipe_reject_preview': return json(await handlePipeRejectPreview(ctx, body));
+      case 'pipe_reject': return json(await handlePipeReject(ctx, body));
+      case 'pipe_restore': return json(await handlePipeRestore(ctx, body));
+      case 'pipe_comment': return json(await handlePipeComment(ctx, body));
+      case 'pipe_uncomment': return json(await handlePipeUncomment(ctx, body));
+      case 'pipe_tag': return json(await handlePipeTag(ctx, body));
+      case 'pipe_untag': return json(await handlePipeUntag(ctx, body));
       default:
         return json({ error: 'Unknown action', error_code: 'BAD_REQUEST' }, 400);
     }

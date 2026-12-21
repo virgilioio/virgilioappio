@@ -134,6 +134,28 @@ export interface Step {
   data?: ListData
   /** People Gio saved in this step: the panel's "added to Gio ATS" toast. */
   added?: StepAdded
+  /** What the panel's Undo puts back (a move, a rejection, a comment, a tag; 2026-12-21). */
+  undo?: StepUndo
+  /** The recruiter pressed Undo and it went through. */
+  undone?: boolean
+}
+
+/**
+ * What one step in Gio ATS changed, for its Undo (2026-12-21). Undo is the recruiter's button,
+ * never a tool: it puts back only what this step did.
+ */
+export type StepUndo =
+  | { kind: 'move'; job_id: string; items: MoveUndoItem[] }
+  | { kind: 'reject'; job_id: string; items: Array<{ candidate_id: string; name: string }> }
+  | { kind: 'comment'; ids: string[] }
+  | { kind: 'tag'; tag_id: string; tag: string; candidate_ids: string[] }
+
+export interface MoveUndoItem {
+  candidate_id: string
+  name: string
+  moved_to: string
+  back_to: string
+  entered_at: string | null
 }
 
 export interface StepAdded {
@@ -179,7 +201,7 @@ export interface Turn {
   reply: string | null
 }
 
-export type PermissionKind = 'add' | 'credits' | 'send'
+export type PermissionKind = 'add' | 'credits' | 'send' | 'move'
 
 export interface Permission {
   id: string
@@ -253,7 +275,40 @@ export interface PendingSend {
   held: HeldResult[]
 }
 
-export type Pending = PendingAsk | PendingBrowser | PendingSend
+export type RejectEmail = 'soon' | 'morning' | 'none'
+
+/** Someone a rejection card lists. */
+export interface RejectPerson {
+  candidate_id: string
+  name: string
+  email: string | null
+  stage_name: string | null
+  upcoming_interviews: number
+}
+
+/** A rejection waiting for the recruiter's word (2026-12-21): the card lists who, why and the email. */
+export interface PendingReject {
+  kind: 'reject'
+  /** The reject_candidates call's id: the result goes back under it. */
+  id: string
+  job_id: string
+  job_title: string | null
+  people: RejectPerson[]
+  /** People named who can't be rejected here, and why ("already rejected"). */
+  skipped: Array<{ name: string; why: string }>
+  reasons: Array<{ id: string; name: string }>
+  templates: Array<{ id: string; name: string; subject: string | null; reason_id: string | null }>
+  reason_id: string | null
+  template_id: string | null
+  email: RejectEmail
+  note: string | null
+  /** Who the email goes from; null when nobody on the job can send (the card offers no email then). */
+  sender: string | null
+  morning_at: string | null
+  held: HeldResult[]
+}
+
+export type Pending = PendingAsk | PendingBrowser | PendingSend | PendingReject
 
 /** The browser tools: run by the extension, never on the server. */
 export const BROWSER_TOOLS = ['open_page', 'read_page', 'click', 'type_text', 'scroll'] as const
@@ -443,6 +498,9 @@ export function closePendingBlocks(pending: Pending, text: string): HeldResult[]
   if (pending.kind === 'send') {
     return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: cutText(text.trim(), 1000), rule: 'The recruiter wrote instead of sending. Nothing was sent; follow what they wrote.' }) }]
   }
+  if (pending.kind === 'reject') {
+    return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: cutText(text.trim(), 1000), rule: 'The recruiter wrote instead of pressing Reject. Nobody was rejected; follow what they wrote.' }) }]
+  }
   return [
     ...pending.held,
     ...pending.calls.map((c): HeldResult => ({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Cancelled: the recruiter wrote a message before this browser step ran.' }), is_error: true })),
@@ -466,9 +524,16 @@ export interface Usage {
   connects: number
   /** Messages sent in this thread. */
   messages: number
+  /** Candidates moved to another stage in this thread (2026-12-21). */
+  moves: number
 }
 
-export const EMPTY_USAGE: Usage = { turns: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, adds: 0, lookups: 0, opens: 0, connects: 0, messages: 0 }
+export const EMPTY_USAGE: Usage = { turns: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, adds: 0, lookups: 0, opens: 0, connects: 0, messages: 0, moves: 0 }
+
+/** Moves Gio makes in a conversation before it asks (as adds, 2026-12-21). */
+export const FREE_MOVES = 5
+/** The most people one move, rejection or tag takes. */
+export const PIPELINE_BATCH_MAX = 50
 
 export interface ModelUsage {
   input_tokens?: number | null
@@ -621,11 +686,11 @@ export const AGENT_TOOLS = [
   ),
   tool(
     'ask_user',
-    'Ask the recruiter and wait. A yes/no question before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), sending a batch of connection requests or messages without a card each (permission "send", count = how many; only when the recruiter asked for that). Or a choice only they can make (permission "none" with options): up to 5 rows, your best first with recommended=true and the reason in its detail, each with a value you need back (a job id); other_label adds a last row that lets them write their own ("Another job..."). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool; a choice comes back as the row they picked and its value.',
+    'Ask the recruiter and wait. A yes/no question before anything that needs their say: spending credits (permission "credits", count = lookups), adding more than five people in a conversation (permission "add", count = how many more), sending a batch of connection requests or messages without a card each (permission "send", count = how many; only when the recruiter asked for that), moving more than five people in a conversation (permission "move", count = how many more). Or a choice only they can make (permission "none" with options): up to 5 rows, your best first with recommended=true and the reason in its detail, each with a value you need back (a job id); other_label adds a last row that lets them write their own ("Another job..."). One short question; the detail says what will happen. A yes gives you a permission_id to pass to the tool; a choice comes back as the row they picked and its value.',
     {
       question: S,
       detail: SN,
-      permission: { type: 'string', enum: ['add', 'credits', 'send', 'none'] },
+      permission: { type: 'string', enum: ['add', 'credits', 'send', 'move', 'none'] },
       count: { type: 'integer' },
       options: {
         type: 'array',
@@ -763,6 +828,50 @@ export const AGENT_TOOLS = [
     { text: S, version: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'] }, language: S, permission_id: SN },
     ['text'],
   ),
+  // ---------- Gio ATS (2026-12-21) ----------
+  tool(
+    'move_candidates',
+    'Move people in a job to one stage of its plan, at once, as the recruiter would on the board. Use the stage id and candidate ids from job_brief (or lookup_person). Moving forward out of a stage that requires a scorecard waits until it is in: that person comes back as held with the reason, and you tell the recruiter. Only active people (not rejected, hired or at offer). The panel shows the move with Undo. After five people in one conversation this needs a permission_id from ask_user (permission "move"). Answers per person: moved, already there, held or refused with why, and the stage\'s automations that now run (an automatic email or task on entering it), which you mention.',
+    { job_id: S, stage_id: S, candidate_ids: { type: 'array', items: { type: 'string' } }, permission_id: SN },
+    ['job_id', 'stage_id', 'candidate_ids'],
+    false,
+  ),
+  tool(
+    'reject_candidates',
+    'Reject people in a job. Nothing happens until the recruiter presses Reject on the card the panel shows: who, the reason, the rejection email and when it goes (soon: in 2 minutes; morning: 9:00 the next morning; none), the template; they can change any of it or skip. Pass a reason_id from the workspace\'s reasons when you know which fits (the card lists them), or reason as words to match; email "morning" unless the recruiter said otherwise; note for the team when the recruiter gave one. Upcoming interviews of a rejected person are cancelled; the card says so. Up to 50 people. Answers with who was rejected and when the emails go, or skipped.',
+    {
+      job_id: S,
+      candidate_ids: { type: 'array', items: { type: 'string' } },
+      reason_id: SN,
+      reason: SN,
+      email: { type: 'string', enum: ['soon', 'morning', 'none'] },
+      template_id: SN,
+      note: SN,
+    },
+    ['job_id', 'candidate_ids'],
+    false,
+  ),
+  tool(
+    'restore_candidate',
+    'Bring back someone who was rejected in a job, to the stage they were in; a rejection email still waiting is cancelled. Only when the recruiter asks. Find them with lookup_person (their jobs show the status).',
+    { job_id: S, candidate_id: S },
+    ['job_id', 'candidate_id'],
+    false,
+  ),
+  tool(
+    'add_comment',
+    'Write a comment on a candidate, as the recruiter, where the team reads it (the profile\'s Comments). Plain words in the recruiter\'s voice, what they asked you to say. job_id when it is about one job. mention: teammates to tag by full name, as job_brief\'s team names them (they get a notification; a comment that tags someone is never private). private: only the recruiter sees it. The panel shows it with Undo.',
+    { candidate_id: S, job_id: SN, text: S, mention: { type: 'array', items: { type: 'string' } }, private: { type: 'boolean' } },
+    ['candidate_id', 'text'],
+    false,
+  ),
+  tool(
+    'add_tag',
+    'Tag candidates with one of the workspace\'s tags, by name (a tag with that name is made when there is none). Up to 50 people. The panel shows it with Undo.',
+    { tag: S, candidate_ids: { type: 'array', items: { type: 'string' } } },
+    ['tag', 'candidate_ids'],
+    false,
+  ),
 ]
 
 export const TOOL_NAMES = AGENT_TOOLS.map((t) => t.name)
@@ -859,9 +968,10 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- Saving people from a list card: save_people, never add_to_gio. It opens each profile in Gio\'s background tab (the recruiter can watch it in the tab group named Gio), reads it all, takes LinkedIn\'s Save to PDF as the resume and saves them, so Gio Fit has what it needs. It takes a while (about 20 seconds a person): say so in the plan for more than a few. Afterwards say who came without a resume (LinkedIn gave no PDF) and who could not be saved.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
-    '- Ask with ask_user before spending credits, before adding a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
+    '- Ask with ask_user before spending credits, before adding or moving a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
+    '- Working in Gio ATS (2026-12-21): when the recruiter asks you to move, reject, restore, comment on or tag people, do it with move_candidates, reject_candidates, restore_candidate, add_comment and add_tag, for the job they mean (job_brief gives the stage ids and candidate ids; lookup_person finds one person). Moves, comments and tags happen at once and the panel offers Undo. A rejection waits for the recruiter to press Reject on its card, so never ask first whether to reject: call reject_candidates and the card is the question. Act only on the people the recruiter named or described; when a description fits more people than they likely mean, list them by name and ask before acting. On a Gio ATS page, PAGE NOW names the job and candidate in front of them: "her", "this one" and "this job" mean those. You never remove anything from Gio ATS: no tool deletes, and you never offer to. Hiring, offers, approvals, closing a job and its settings stay with people: say so when asked.',
     '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
-    '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data: moving, adding or emailing goes through your tools with the recruiter\'s say. When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes and a filter\'s own field (Add a location, Add a company, Keywords). Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
+    '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data on its pages: you change Gio ATS through your tools (add_to_gio, save_people, move_candidates, reject_candidates, restore_candidate, add_comment, add_tag). When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes and a filter\'s own field (Add a location, Add a company, Keywords). Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',
     '- Writing to people: only send_connection and send_message, each shown to the recruiter as a card they send or skip (or covered by a "send" permission they gave for a batch). Draft by OUTREACH NOTES below (language, version, length, what to leave out), in the recruiter\'s voice, never with placeholders left. When a send answers too_long, the account\'s box is shorter: rewrite within it (version E at 200) and send again. Open the person\'s profile in your tab first. Never click Connect, Message, Send, Follow, Like or Comment yourself; never write to the same person twice in a conversation. A skip is final for that person.',
     '- Never invent people, jobs, ids, scores or contact details. Use only what the tools return. Ids go only in tool calls, never in your answer.',
     '- Work with what the recruiter can see in Gio: a job or person a tool refuses is off limits; say so briefly.',
@@ -906,6 +1016,19 @@ export function gateFor(name: string, input: Record<string, unknown>, state: Gat
       permission: 'add',
       count: 1,
       why: `You have added ${state.usage.adds} people in this conversation. Adding more needs a yes: call ask_user with permission "add" and how many more you want to add, then pass the permission_id it gives.`,
+    }
+  }
+  if (name === 'move_candidates') {
+    const n = idList(input.candidate_ids).length
+    const free = Math.max(0, FREE_MOVES - (state.usage.moves ?? 0))
+    if (n <= free) return { ok: true, permission: null }
+    const p = livePermission(state.permissions, input.permission_id, 'move')
+    if (p && p.left >= n - free) return { ok: true, permission: p }
+    return {
+      ok: false,
+      permission: 'move',
+      count: n - free,
+      why: `Moving ${n} people needs a yes${free ? ` beyond the ${free} you may still move` : ''}: call ask_user with permission "move" and count ${n - free}, saying who goes to which stage, then call move_candidates again with the permission_id it gives.`,
     }
   }
   if (name === 'find_contact_details') {
@@ -1012,7 +1135,7 @@ function optionsFrom(raw: unknown): AskOption[] | null {
 export function askFromInput(input: Record<string, unknown>): AskInput {
   const question = typeof input.question === 'string' ? cutText(input.question.trim(), 300) : ''
   const detail = typeof input.detail === 'string' && input.detail.trim() ? cutText(input.detail.trim(), 600) : null
-  const permission = input.permission === 'add' || input.permission === 'credits' || input.permission === 'send' ? input.permission : 'none'
+  const permission = input.permission === 'add' || input.permission === 'credits' || input.permission === 'send' || input.permission === 'move' ? input.permission : 'none'
   const raw = typeof input.count === 'number' && Number.isFinite(input.count) ? Math.round(input.count) : null
   const count = permission === 'none' ? null : Math.min(50, Math.max(1, raw ?? 1))
   // A choice is never a permission: with options the question is the recruiter's call alone.
@@ -1069,6 +1192,33 @@ export interface PageNow {
   person_name: string | null
   person_line: string | null
   in_gio_name: string | null
+  /** On a Gio ATS page (2026-12-21): the job and candidate it shows, with their names when known. */
+  gio?: GioPage | null
+}
+
+export interface GioPage {
+  job_id: string | null
+  candidate_id: string | null
+  job_title?: string | null
+  candidate_name?: string | null
+}
+
+const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+/** The job and candidate a Gio ATS address shows: /jobs/<job>, /jobs/<job>/candidates/<id>, /candidates/<id>. */
+export function gioPageFrom(raw: unknown): GioPage | null {
+  if (typeof raw !== 'string') return null
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' || (u.hostname !== 'app.gogio.io' && !u.hostname.endsWith('.lovable.app'))) return null
+  const job = new RegExp(`^/jobs/(${UUID_RE})(?:/|$)`, 'i').exec(u.pathname)
+  const cand = new RegExp(`/(?:candidates|suggested)/(${UUID_RE})(?:/|$)`, 'i').exec(u.pathname)
+  if (!job && !cand) return null
+  return { job_id: job ? job[1].toLowerCase() : null, candidate_id: cand ? cand[1].toLowerCase() : null }
 }
 
 /** The first line of every message: what is in front of the recruiter now. */
@@ -1082,7 +1232,14 @@ export function pageNote(p: PageNow | null): string {
   }
   if (p.kind === 'search') return `PAGE NOW: a LinkedIn search${p.title ? `: ${p.title}` : ''}.`
   if (p.kind === 'linkedin') return `PAGE NOW: LinkedIn${p.title ? `, ${p.title}` : ''} (not a profile).`
-  if (p.kind === 'gio') return 'PAGE NOW: Gio ATS itself.'
+  if (p.kind === 'gio') {
+    const g = p.gio
+    if (!g || (!g.job_id && !g.candidate_id)) return 'PAGE NOW: Gio ATS itself.'
+    const bits: string[] = []
+    if (g.candidate_id) bits.push(`the candidate ${g.candidate_name ? `${g.candidate_name} ` : ''}(candidate id ${g.candidate_id})`)
+    if (g.job_id) bits.push(`${g.candidate_id ? 'in ' : ''}the job ${g.job_title ? `${g.job_title} ` : ''}(job id ${g.job_id})`)
+    return `PAGE NOW: Gio ATS, ${bits.join(' ')}.`
+  }
   return `PAGE NOW: ${p.title ?? 'a page outside LinkedIn'}.`
 }
 
@@ -1260,6 +1417,23 @@ export function stepLabel(name: string, input: Record<string, unknown>, names: N
       return sendStepLabel('connect', names.opened ?? null)
     case 'send_message':
       return sendStepLabel('message', names.opened ?? null)
+    case 'move_candidates': {
+      const n = idList(input.candidate_ids).length
+      return n === 1 ? `Moving 1 person in ${jobName(names, input.job_id)}` : `Moving ${n} people in ${jobName(names, input.job_id)}`
+    }
+    case 'reject_candidates': {
+      const n = idList(input.candidate_ids).length
+      return n === 1 ? `Rejecting 1 person in ${jobName(names, input.job_id)}` : `Rejecting ${n} people in ${jobName(names, input.job_id)}`
+    }
+    case 'restore_candidate':
+      return `Restoring a candidate in ${jobName(names, input.job_id)}`
+    case 'add_comment':
+      return 'Adding a comment'
+    case 'add_tag': {
+      const tag = typeof input.tag === 'string' && input.tag.trim() ? cutText(input.tag.trim(), 40) : 'a tag'
+      const n = idList(input.candidate_ids).length
+      return n === 1 ? `Tagging 1 person "${tag}"` : `Tagging ${n} people "${tag}"`
+    }
     default:
       return isBrowserTool(name) ? browserStepLabel(name, input, names) : 'Working'
   }
@@ -1816,6 +1990,11 @@ export function stepDetail(name: string, input: Record<string, unknown>, data: R
       const n = Array.isArray(data.stages) ? data.stages.length : 0
       return `${n} stage${n === 1 ? '' : 's'}`
     }
+    case 'move_candidates':
+    case 'restore_candidate':
+    case 'add_comment':
+    case 'add_tag':
+      return typeof data.summary === 'string' ? data.summary : null
     case 'read_gio_fit': {
       const n = typeof data.scored === 'number' ? data.scored : 0
       return n ? `${n} job${n === 1 ? '' : 's'} scored` : 'No Gio Fit score yet'
@@ -2008,9 +2187,14 @@ export type PendingView =
   | { kind: 'ask'; id: string; question: string; detail: string | null; permission: PermissionKind | 'none'; count: number | null; options: AskOption[] | null; other_label: string | null }
   | { kind: 'browser'; calls: BrowserCall[] }
   | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number; version: string | null }
+  | ({ kind: 'reject' } & Omit<PendingReject, 'kind' | 'held'>)
 
 export function pendingView(pending: Pending | null): PendingView | null {
   if (!pending) return null
+  if (pending.kind === 'reject') {
+    const { held: _held, ...view } = pending
+    return view
+  }
   if (pending.kind === 'ask') return { kind: 'ask', id: pending.id, question: pending.question, detail: pending.detail, permission: pending.permission, count: pending.count, options: pending.options ?? null, other_label: pending.other_label ?? null }
   if (pending.kind === 'browser') return { kind: 'browser', calls: pending.calls }
   return { kind: 'send', id: pending.id, action: pending.action, person_name: pending.person_name, linkedin_url: pending.linkedin_url, text: pending.text, max: pending.max ?? (pending.action === 'connect' ? CONNECT_NOTE_MAX : MESSAGE_MAX), version: pending.version ?? null }
@@ -2110,4 +2294,186 @@ export function threadSummary(row: RunRow): ThreadSummary {
 /** Whether the panel should call again right away. */
 export function shouldContinue(status: RunStatus, pending: Pending | null): boolean {
   return status === 'running' && !pending
+}
+
+// ---------- acting in Gio ATS (2026-12-21) ----------
+
+/** Ids from a tool's list, deduplicated, at most PIPELINE_BATCH_MAX. */
+export function idList(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const x of v) {
+    if (typeof x !== 'string') continue
+    const id = x.trim().toLowerCase()
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) && !out.includes(id)) out.push(id)
+    if (out.length === PIPELINE_BATCH_MAX) break
+  }
+  return out
+}
+
+/** Why someone can't be rejected here, in the card's words. */
+function notRejectable(status: string, inJob: boolean): string | null {
+  if (!inJob) return 'not in this job'
+  if (status === 'active' || status === 'new') return null
+  if (status === 'rejected') return 'already rejected'
+  if (status === 'hired') return 'hired'
+  if (status === 'offer') return 'at offer: change it on their Offer tab'
+  return status
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+
+/** The rejection card from helper_reject_preview and what Gio asked for; who can't be rejected is set aside with why. */
+export function rejectCardFrom(
+  preview: unknown,
+  input: Record<string, unknown>,
+): { ok: true; card: Omit<PendingReject, 'kind' | 'id' | 'held'> } | { ok: false; why: string } {
+  const p = (preview && typeof preview === 'object' ? preview : {}) as Record<string, unknown>
+  const reasons = (Array.isArray(p.reasons) ? p.reasons : [])
+    .map((r) => r as Record<string, unknown>)
+    .filter((r) => str(r.id) && str(r.name))
+    .map((r) => ({ id: str(r.id)!, name: cutText(str(r.name)!, 80) }))
+  const templates = (Array.isArray(p.templates) ? p.templates : [])
+    .map((t) => t as Record<string, unknown>)
+    .filter((t) => str(t.id) && str(t.name))
+    .map((t) => ({ id: str(t.id)!, name: cutText(str(t.name)!, 80), subject: str(t.subject) ? cutText(str(t.subject)!, 160) : null, reason_id: str(t.reason_id) }))
+  const people: RejectPerson[] = []
+  const skipped: Array<{ name: string; why: string }> = []
+  for (const raw of Array.isArray(p.people) ? p.people : []) {
+    const r = raw as Record<string, unknown>
+    const id = str(r.candidate_id)
+    if (!id) continue
+    const name = str(r.name) ?? 'Unnamed candidate'
+    const why = notRejectable(String(r.status ?? 'active'), r.in_job === true)
+    if (why) {
+      skipped.push({ name, why })
+      continue
+    }
+    const upcoming = typeof r.upcoming_interviews === 'number' ? r.upcoming_interviews : Number(r.upcoming_interviews ?? 0)
+    people.push({ candidate_id: id, name, email: str(r.email), stage_name: str(r.stage_name), upcoming_interviews: Number.isFinite(upcoming) ? upcoming : 0 })
+  }
+  if (!people.length) {
+    return { ok: false, why: skipped.length ? `None of them can be rejected here: ${skipped.map((x) => `${x.name} (${x.why})`).join(', ')}.` : 'None of those people are in this job.' }
+  }
+
+  let reasonId = str(input.reason_id)
+  if (reasonId && !reasons.some((r) => r.id === reasonId)) reasonId = null
+  const words = str(input.reason)?.toLowerCase()
+  if (!reasonId && words) {
+    const exact = reasons.find((r) => r.name.toLowerCase() === words)
+    const part = exact ?? reasons.find((r) => r.name.toLowerCase().includes(words) || words.includes(r.name.toLowerCase()))
+    reasonId = part?.id ?? null
+  }
+  let templateId = str(input.template_id)
+  if (templateId && !templates.some((t) => t.id === templateId)) templateId = null
+  if (!templateId && reasonId) templateId = templates.find((t) => t.reason_id === reasonId)?.id ?? null
+  if (!templateId) {
+    const d = str(p.default_template_id)
+    templateId = d && templates.some((t) => t.id === d) ? d : templates[0]?.id ?? null
+  }
+  const sender = str(p.sender)
+  const asked = input.email === 'soon' || input.email === 'none' || input.email === 'morning' ? input.email : 'morning'
+  const email: RejectEmail = !sender || !templateId ? 'none' : asked
+  const note = str(input.note) ? cutText(str(input.note)!, 1000) : null
+  return {
+    ok: true,
+    card: {
+      job_id: str(p.job_id) ?? str(input.job_id) ?? '',
+      job_title: str(p.job_title),
+      people,
+      skipped,
+      reasons,
+      templates,
+      reason_id: reasonId,
+      template_id: templateId,
+      email,
+      note,
+      sender,
+      morning_at: str(p.morning_at),
+    },
+  }
+}
+
+/** What the recruiter pressed on the card, checked against it: never anyone or anything the card didn't offer. */
+export function rejectAnswerFrom(
+  raw: unknown,
+  card: Pick<PendingReject, 'people' | 'reasons' | 'templates' | 'sender'>,
+): { ok: true; candidate_ids: string[]; reason_id: string; template_id: string | null; email: RejectEmail; note: string | null } | { ok: false; why: string } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const offered = new Set(card.people.map((p) => p.candidate_id))
+  const ids = idList(r.candidate_ids).filter((id) => offered.has(id))
+  if (!ids.length) return { ok: false, why: 'Pick at least one person.' }
+  const reason = str(r.reason_id)
+  if (!reason || !card.reasons.some((x) => x.id === reason)) return { ok: false, why: 'Pick a reason.' }
+  let template = str(r.template_id)
+  if (template && !card.templates.some((t) => t.id === template)) template = null
+  let email: RejectEmail = r.email === 'soon' || r.email === 'morning' ? r.email : 'none'
+  if (!card.sender) email = 'none'
+  if (email !== 'none' && !template) return { ok: false, why: 'Pick the email to send, or choose not to email.' }
+  const note = str(r.note) ? cutText(str(r.note)!, 1000) : null
+  return { ok: true, candidate_ids: ids, reason_id: reason, template_id: template, email, note }
+}
+
+/** When the rejection emails go, in a step's words. */
+export function emailWhen(email: RejectEmail): string {
+  if (email === 'soon') return 'in 2 minutes'
+  if (email === 'morning') return 'tomorrow at 9:00'
+  return ''
+}
+
+/** The rejection step's line once done: "Rejected 3 · emails go out tomorrow at 9:00 · 1 couldn't be rejected". */
+export function rejectSummary(rejected: number, failed: number, email: RejectEmail): string {
+  const bits = [rejected === 1 ? 'Rejected 1 person' : `Rejected ${rejected} people`]
+  if (rejected && email !== 'none') bits.push(rejected === 1 ? `email goes out ${emailWhen(email)}` : `emails go out ${emailWhen(email)}`)
+  if (rejected && email === 'none') bits.push('no email')
+  if (failed) bits.push(failed === 1 ? '1 couldn\u2019t be rejected' : `${failed} couldn\u2019t be rejected`)
+  return bits.join(' \u00b7 ')
+}
+
+/** The move step's line: "Moved 3 to Interview · 1 needs a scorecard". */
+export function moveSummary(moved: number, stage: string, held: number, failed: number, already: number): string {
+  const bits: string[] = []
+  if (moved) bits.push(moved === 1 ? `Moved 1 to ${stage}` : `Moved ${moved} to ${stage}`)
+  if (already) bits.push(already === 1 ? `1 already in ${stage}` : `${already} already in ${stage}`)
+  if (held) bits.push(held === 1 ? '1 needs a scorecard first' : `${held} need a scorecard first`)
+  if (failed) bits.push(failed === 1 ? '1 couldn\u2019t be moved' : `${failed} couldn\u2019t be moved`)
+  return bits.join(' \u00b7 ') || 'Nobody moved'
+}
+
+/** A teammate a comment can tag. */
+export interface Teammate {
+  id: string
+  name: string
+}
+
+/**
+ * The comment as stored: each name in `mention` that matches one teammate becomes
+ * `@[Name](user:id)` (src/lib/mentions.ts's form), replacing a written "@Name" or going first;
+ * names that match nobody, or more than one person, come back unmatched.
+ */
+export function commentWithMentions(text: string, mention: unknown, team: Teammate[]): { content: string; tagged: Teammate[]; unmatched: string[] } {
+  const wanted = Array.isArray(mention) ? mention.filter((m): m is string => typeof m === 'string' && !!m.trim()).map((m) => m.trim().replace(/^@/, '')) : []
+  const fold = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  let content = text.trim()
+  const tagged: Teammate[] = []
+  const unmatched: string[] = []
+  for (const w of wanted.slice(0, 10)) {
+    // The full name, else a first name only one teammate has ("@Priya").
+    let hits = team.filter((t) => fold(t.name) === fold(w))
+    if (!hits.length && !/\s/.test(w)) hits = team.filter((t) => fold(t.name).split(/\s+/)[0] === fold(w))
+    const person = hits.length === 1 ? hits[0] : null
+    if (!person) {
+      unmatched.push(w)
+      continue
+    }
+    if (tagged.some((t) => t.id === person.id)) continue
+    tagged.push(person)
+    const lower = content.toLowerCase()
+    const written = lower.includes(`@${person.name.toLowerCase()}`) ? person.name : lower.includes(`@${w.toLowerCase()}`) ? w : person.name
+    const escaped = written.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const plain = new RegExp(`@${escaped}(?![\\p{L}\\p{N}])`, 'iu')
+    const stored = `@[${person.name}](user:${person.id})`
+    content = plain.test(content) ? content.replace(plain, stored) : `${stored} ${content}`
+  }
+  return { content, tagged, unmatched }
 }

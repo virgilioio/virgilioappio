@@ -69,6 +69,7 @@ import {
   CONNECTS_PER_DAY, CONNECT_NOTE_MAX, MESSAGES_PER_DAY, OPENS_PER_HOUR, OPENS_PER_THREAD,
   alreadySent, approvedText, browserResultsFrom, clipText, cutText, fixText, wellFormed, browserStepDetail, browserStepLabel, capFor, closePendingBlocks, isBrowserTool, isSendTool, openableUrl, pageKindOf, pageResultText, pendingView, resultFor, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom,
   type BrowserResult, type Pending,
+  commentWithMentions, gioPageFrom, idList, moveSummary, rejectAnswerFrom, rejectCardFrom, rejectSummary, FREE_MOVES,
 } from '../../../supabase/functions/_shared/helperAgent'
 
 const job: AgentJob = {
@@ -101,7 +102,7 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search', 'move_candidates', 'reject_candidates', 'restore_candidate', 'add_comment', 'add_tag'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
@@ -110,6 +111,7 @@ describe('tools', () => {
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
       'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
+      'move_candidates', 'reject_candidates', 'restore_candidate', 'add_comment', 'add_tag',
     ])
   })
   it('never name the provider', () => {
@@ -990,5 +992,104 @@ describe('saving people in full (2026-12-18)', () => {
     it('the prompt says never to start a new search for a tagged one', () => {
       expect(agentSystemPrompt({ goal: '', person: null, linkedin_url: null, inGio: null, dossiers: [], jobs: [], today: '2026-12-19', userName: null })).toContain('TAGGED SEARCH')
     })
+  })
+})
+
+describe('acting in Gio ATS (2026-12-21)', () => {
+  const A = '11111111-1111-4111-8111-111111111111'
+  const B = '22222222-2222-4222-8222-222222222222'
+  const C = '33333333-3333-4333-8333-333333333333'
+  const R1 = '44444444-4444-4444-8444-444444444444'
+  const R2 = '55555555-5555-4555-8555-555555555555'
+  const T1 = '66666666-6666-4666-8666-666666666666'
+  const T2 = '77777777-7777-4777-8777-777777777777'
+  const preview = {
+    job_id: 'job-1', job_title: 'Head of Sales', sender: 'allan@virgilio.tech', morning_at: '2026-12-22T15:00:00Z', default_template_id: T1,
+    reasons: [{ id: R1, name: 'Not enough experience' }, { id: R2, name: 'Salary expectations' }],
+    templates: [{ id: T1, name: 'General', subject: 'Your application', reason_id: null }, { id: T2, name: 'Salary', subject: 'About pay', reason_id: R2 }],
+    people: [
+      { candidate_id: A, name: 'Priya Raman', email: 'p@x.com', stage_name: 'Screen', status: 'active', in_job: true, upcoming_interviews: 1 },
+      { candidate_id: B, name: 'Leo Ortiz', email: 'l@x.com', stage_name: 'Screen', status: 'rejected', in_job: true, upcoming_interviews: 0 },
+      { candidate_id: C, name: 'Ana Ruiz', email: null, stage_name: null, status: 'active', in_job: false, upcoming_interviews: 0 },
+    ],
+  }
+
+  it('keeps ids that are uuids, once, and at most 50', () => {
+    expect(idList([A, A.toUpperCase(), 'nope', 3, B])).toEqual([A, B])
+    expect(idList('x')).toEqual([])
+  })
+
+  it('builds the rejection card: sets aside who can\'t be rejected, matches the reason by words and picks its template', () => {
+    const c = rejectCardFrom(preview, { job_id: 'job-1', reason: 'salary', email: 'soon' })
+    expect(c.ok).toBe(true)
+    if (!c.ok) return
+    expect(c.card.people.map((p) => p.name)).toEqual(['Priya Raman'])
+    expect(c.card.people[0].upcoming_interviews).toBe(1)
+    expect(c.card.skipped).toEqual([{ name: 'Leo Ortiz', why: 'already rejected' }, { name: 'Ana Ruiz', why: 'not in this job' }])
+    expect(c.card.reason_id).toBe(R2)
+    expect(c.card.template_id).toBe(T2)
+    expect(c.card.email).toBe('soon')
+  })
+
+  it('falls back to the default template, and to no email without a sender', () => {
+    const c = rejectCardFrom(preview, { reason_id: 'made-up' })
+    expect(c.ok && c.card.reason_id).toBe(null)
+    expect(c.ok && c.card.template_id).toBe(T1)
+    expect(c.ok && c.card.email).toBe('morning')
+    const none = rejectCardFrom({ ...preview, sender: null }, { email: 'soon' })
+    expect(none.ok && none.card.email).toBe('none')
+  })
+
+  it('refuses a card with nobody to reject, saying why', () => {
+    const c = rejectCardFrom({ ...preview, people: [preview.people[1]] }, {})
+    expect(c).toEqual({ ok: false, why: 'None of them can be rejected here: Leo Ortiz (already rejected).' })
+  })
+
+  it('takes only what the card offered from the answer', () => {
+    const c = rejectCardFrom(preview, {})
+    if (!c.ok) throw new Error('card')
+    expect(rejectAnswerFrom({ candidate_ids: [B], reason_id: R1 }, c.card)).toEqual({ ok: false, why: 'Pick at least one person.' })
+    expect(rejectAnswerFrom({ candidate_ids: [A], reason_id: 'x' }, c.card)).toEqual({ ok: false, why: 'Pick a reason.' })
+    expect(rejectAnswerFrom({ candidate_ids: [A], reason_id: R1, email: 'soon' }, c.card)).toEqual({ ok: false, why: 'Pick the email to send, or choose not to email.' })
+    expect(rejectAnswerFrom({ candidate_ids: [A, B], reason_id: R1, email: 'soon', template_id: T1, note: ' Thanks ' }, c.card))
+      .toEqual({ ok: true, candidate_ids: [A], reason_id: R1, template_id: T1, email: 'soon', note: 'Thanks' })
+    expect(rejectAnswerFrom({ candidate_ids: [A], reason_id: R1, email: 'soon', template_id: T1 }, { ...c.card, sender: null })).toMatchObject({ ok: true, email: 'none' })
+  })
+
+  it('lets five moves through, then asks', () => {
+    const state = { usage: { ...EMPTY_USAGE, moves: FREE_MOVES - 2 }, permissions: [] as Permission[] }
+    expect(gateFor('move_candidates', { candidate_ids: [A, B] }, state).ok).toBe(true)
+    const g = gateFor('move_candidates', { candidate_ids: [A, B, C] }, state)
+    expect(g.ok).toBe(false)
+  })
+
+  it('tags teammates by full name or a first name only one of them has', () => {
+    const team = [{ id: A, name: 'Priya Raman' }, { id: B, name: 'Leo Ortiz' }, { id: C, name: 'Leo Paz' }]
+    const r = commentWithMentions('@Priya Raman please check. Leo too', ['Priya Raman', 'Leo', 'Nobody'], team)
+    expect(r.content).toBe(`@[Priya Raman](user:${A}) please check. Leo too`)
+    expect(r.unmatched).toEqual(['Leo', 'Nobody'])
+    const first = commentWithMentions('Can @priya look?', ['Priya'], team)
+    expect(first.content).toBe(`Can @[Priya Raman](user:${A}) look?`)
+    expect(commentWithMentions('Strong profile', ['Leo Ortiz'], team).content).toBe(`@[Leo Ortiz](user:${B}) Strong profile`)
+  })
+
+  it('reads the job and candidate from a Gio ATS address, and only from Gio ATS', () => {
+    expect(gioPageFrom(`https://app.gogio.io/jobs/${A}/candidates/${B}?tab=job`)).toEqual({ job_id: A, candidate_id: B })
+    expect(gioPageFrom(`https://app.gogio.io/jobs/${A}`)).toEqual({ job_id: A, candidate_id: null })
+    expect(gioPageFrom(`https://app.gogio.io/candidates/${B}`)).toEqual({ job_id: null, candidate_id: B })
+    expect(gioPageFrom(`https://evil.example/jobs/${A}`)).toBeNull()
+    expect(gioPageFrom('https://app.gogio.io/inbox')).toBeNull()
+  })
+
+  it('names the Gio ATS page in PAGE NOW', () => {
+    const line = pageNote({ kind: 'gio', title: null, person_name: null, person_line: null, in_gio_name: null, gio: { job_id: A, candidate_id: B, job_title: 'Head of Sales', candidate_name: 'Priya Raman' } })
+    expect(line).toBe(`PAGE NOW: Gio ATS, the candidate Priya Raman (candidate id ${B}) in the job Head of Sales (job id ${A}).`)
+  })
+
+  it('sums up moves and rejections in plain words', () => {
+    expect(moveSummary(3, 'Interview', 1, 0, 1)).toBe('Moved 3 to Interview \u00b7 1 already in Interview \u00b7 1 needs a scorecard first')
+    expect(moveSummary(0, 'Interview', 0, 2, 0)).toBe('2 couldn\u2019t be moved')
+    expect(rejectSummary(2, 1, 'morning')).toBe('Rejected 2 people \u00b7 emails go out tomorrow at 9:00 \u00b7 1 couldn\u2019t be rejected')
+    expect(rejectSummary(1, 0, 'none')).toBe('Rejected 1 person \u00b7 no email')
   })
 })

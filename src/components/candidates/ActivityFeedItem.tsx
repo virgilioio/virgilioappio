@@ -55,7 +55,9 @@ export function ActivityFeedItem({ activity, isLast, onEmailAction }: ActivityFe
   const externalActor = activity.metadata?.external_actor && activity.metadata?.author_name
 
   const person = `${activity.author_first_name || ''} ${activity.author_last_name || ''}`.trim();
-  const authorName = slack
+  // Done by Gio Helper, the Chrome side panel, for whoever asked it (2026-12-21).
+  const viaHelper = activity.metadata?.via === 'gio_helper';
+  const baseAuthor = slack
     ? person || 'Gio'
     : sharedDossier
     ? 'via the shared dossier'
@@ -68,6 +70,10 @@ export function ActivityFeedItem({ activity, isLast, onEmailAction }: ActivityFe
       : activity.metadata?.author_name
         || activity.author_email?.split('@')[0]
         || 'System';
+  const helperFor = activity.author_first_name || person || activity.author_email?.split('@')[0] || '';
+  const authorName = viaHelper && !slack && !sharedDossier && !externalActor && !automated
+    ? (helperFor ? `Gio Helper for ${helperFor}` : 'Gio Helper')
+    : baseAuthor;
 
   const md = activity.metadata || {};
   const email = activity.email || null;
