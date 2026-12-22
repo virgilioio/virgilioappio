@@ -507,6 +507,98 @@ export function closePendingBlocks(pending: Pending, text: string): HeldResult[]
   ]
 }
 
+/**
+ * Makes a transcript the AI service will take (2026-12-22). A Stop that lands while Gio is
+ * in the middle of a step leaves Gio's call to a tool with no answer, and every later message
+ * was then refused, so the conversation could never go on. Every tool call gets an answer
+ * (the step reads as not run), answers that belong to no call go, and messages written one
+ * after another become one. A transcript that is already well formed comes back unchanged.
+ */
+export const STOPPED_STEP_RESULT = JSON.stringify({ error: 'Not run: the recruiter pressed Stop before this step finished.' })
+
+export function repairTranscript(messages: unknown[]): unknown[] {
+  type Msg = { role: string; content: unknown }
+  type Block = { type?: string; id?: string; tool_use_id?: string }
+  const blocksOf = (m: Msg): Block[] => (Array.isArray(m.content) ? (m.content as Block[]) : typeof m.content === 'string' ? [{ type: 'text', text: m.content } as Block] : [])
+  const out: Msg[] = []
+  let changed = false
+  for (const raw of messages) {
+    const m = raw as Msg
+    if (!m || typeof m !== 'object' || (m.role !== 'user' && m.role !== 'assistant')) {
+      changed = true
+      continue
+    }
+    const prev = out[out.length - 1]
+    if (prev && prev.role === m.role) {
+      // Two messages of the same side in a row: one message, in order.
+      out[out.length - 1] = { ...prev, content: [...blocksOf(prev), ...blocksOf(m)] }
+      changed = true
+      continue
+    }
+    out.push(m)
+  }
+  for (let i = 0; i < out.length; i++) {
+    const m = out[i]
+    if (m.role !== 'user') continue
+    const prev = i > 0 ? out[i - 1] : null
+    const calls = prev && prev.role === 'assistant' ? blocksOf(prev).filter((b) => b.type === 'tool_use' && typeof b.id === 'string').map((b) => b.id as string) : []
+    const blocks = blocksOf(m)
+    const answered = new Set(blocks.filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id))
+    const stray = blocks.some((b) => b.type === 'tool_result' && !calls.includes(b.tool_use_id as string))
+    const missing = calls.filter((id) => !answered.has(id))
+    const results = blocks.filter((b) => b.type === 'tool_result' && calls.includes(b.tool_use_id as string))
+    const rest = blocks.filter((b) => b.type !== 'tool_result')
+    const firstOther = blocks.findIndex((b) => b.type !== 'tool_result')
+    const resultsAfterText = firstOther >= 0 && blocks.slice(firstOther).some((b) => b.type === 'tool_result')
+    if (!missing.length && !stray && !resultsAfterText) continue
+    const filled = missing.map((id): HeldResult => ({ type: 'tool_result', tool_use_id: id, content: STOPPED_STEP_RESULT, is_error: true }))
+    out[i] = { ...m, content: [...results, ...filled, ...rest] }
+    changed = true
+  }
+  // The last message is Gio's call to a tool that never ran: its answer joins the transcript.
+  const last = out[out.length - 1]
+  if (last && last.role === 'assistant') {
+    const calls = blocksOf(last).filter((b) => b.type === 'tool_use' && typeof b.id === 'string').map((b) => b.id as string)
+    if (calls.length) {
+      out.push({ role: 'user', content: calls.map((id): HeldResult => ({ type: 'tool_result', tool_use_id: id, content: STOPPED_STEP_RESULT, is_error: true })) })
+      changed = true
+    }
+  }
+  return changed ? out : messages
+}
+
+/** Messages a recruiter wrote while Gio worked (2026-12-22), handed over at Gio's next step. */
+export const QUEUE_MAX = 5
+
+export interface QueuedMessage {
+  text: string
+  jobs: string[]
+  searches: string[]
+}
+
+export function queuedFrom(raw: unknown): QueuedMessage[] {
+  if (!Array.isArray(raw)) return []
+  const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x)).slice(0, 5) : [])
+  const out: QueuedMessage[] = []
+  for (const item of raw) {
+    const o = (item && typeof item === 'object' ? item : {}) as { text?: unknown; jobs?: unknown; searches?: unknown }
+    const text = typeof o.text === 'string' ? o.text.trim().slice(0, GOAL_MAX) : ''
+    if (text.length < 2) continue
+    out.push({ text, jobs: ids(o.jobs), searches: ids(o.searches) })
+    if (out.length >= QUEUE_MAX) break
+  }
+  return out
+}
+
+/** What Gio reads for a message written while it worked: read it now and adjust, without starting over. */
+export function queuedMessageText(text: string, briefs: string[] = [], searches: string[] = []): string {
+  const parts: string[] = ['WRITTEN WHILE YOU WERE WORKING: the recruiter sent this during your work. Read it now and adjust what you are doing to it; keep what still holds and don\u2019t start over unless they ask.']
+  for (const b of briefs) parts.push('', 'TAGGED JOB BRIEF', b)
+  for (const b of searches) parts.push('', 'TAGGED SEARCH', b)
+  parts.push('', `MESSAGE: ${text.trim()}`)
+  return parts.join('\n')
+}
+
 export interface Usage {
   turns: number
   input: number
@@ -969,6 +1061,7 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
     '- Ask with ask_user before spending credits, before adding or moving a sixth person in one conversation, and whenever only the recruiter can decide. Never ask to confirm what you were told to do.',
+    '- Messages while you work (2026-12-22): the recruiter can write while you work. Their message reaches you between steps, marked WRITTEN WHILE YOU WERE WORKING, next to the results of your last step. It steers the work in progress: apply it to what you are doing now (the search you are building, who you pick, what you write) and to everything after, keep what still holds, and say in one short line that you took it. When it asks you to stop, wait or change course entirely, do no further step it would undo and answer it. A step that reads "Not run: the recruiter pressed Stop" did not happen: never report it as done.',
     '- Working in Gio ATS (2026-12-21): when the recruiter asks you to move, reject, restore, comment on or tag people, do it with move_candidates, reject_candidates, restore_candidate, add_comment and add_tag, for the job they mean (job_brief gives the stage ids and candidate ids; lookup_person finds one person). Moves, comments and tags happen at once and the panel offers Undo. A rejection waits for the recruiter to press Reject on its card, so never ask first whether to reject: call reject_candidates and the card is the question. Act only on the people the recruiter named or described; when a description fits more people than they likely mean, list them by name and ask before acting. On a Gio ATS page, PAGE NOW names the job and candidate in front of them: "her", "this one" and "this job" mean those. You never remove anything from Gio ATS: no tool deletes, and you never offer to. Hiring, offers, approvals, closing a job and its settings stay with people: say so when asked.',
     '- Plan first, act on go. When the recruiter asks for a plan, a strategy, an opinion or a draft, answer in text and call no browser or send tool; reading Gio (jobs, briefs, lookups, Gio Fit) is always fine. Start browsing and sending when they tell you to go, and keep to the plan you agreed.',
     '- The browser (open_page, read_page, click, type_text, scroll) on LinkedIn, LinkedIn Recruiter and Gio ATS: you work in front of the recruiter, in their own tab when it is one of those (else in one tab you open beside it), with a purple frame and a Stop button on the page while you act. PAGE NOW is where they were when they wrote; your tab is what the last page read shows. In Gio ATS you browse (links, tabs, menus) and never press a button that changes data on its pages: you change Gio ATS through your tools (add_to_gio, save_people, move_candidates, reject_candidates, restore_candidate, add_comment, add_tag). When a step answers USER_TOOK_OVER the recruiter clicked or typed on the page: stop browsing and say briefly where you were; go on only when they tell you to. STOPPED means they pressed Stop: end the turn without a word more. Each read lists the page\'s elements as [ref]; act by ref, one step at a time, and read the result before the next. Type only into search boxes and a filter\'s own field (Add a location, Add a company, Keywords). Open a profile when its page tells you something Gio cannot (people from a LinkedIn search, a profile you have only a link to); use lookup_person and job_brief for what Gio already knows. The extension keeps a human pace and refuses more than ' + OPENS_PER_THREAD + ' profile opens in one conversation; when a step says LinkedIn asked for a check, stop browsing and tell the recruiter.',

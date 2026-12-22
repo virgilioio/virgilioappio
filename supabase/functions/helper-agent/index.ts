@@ -40,7 +40,7 @@ import { type AskDossier, dossierBlock } from "../_shared/helperGio.ts";
 import { BRIEF_TAGS_PER_MESSAGE, readJobBrief, renderJobBrief } from "../_shared/jobContext.ts";
 import {
   AGENT_EFFORT, AGENT_MAX_OUTPUT, CONNECT_NOTE_MAX, MESSAGE_MAX, AGENT_MODEL, AGENT_TOOLS, EMPTY_USAGE, GOAL_MAX, LEASE_MS, MESSAGES_PER_THREAD, NOTES_MAX, ROUNDS_PER_STEP, RUNS_PER_DAY, STEP_BUDGET_MS, THREAD_LIST_DAYS,
-  addUsage, agentSystemPrompt, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
+  addUsage, agentSystemPrompt, queuedFrom, queuedMessageText, repairTranscript, type QueuedMessage, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, inGioMatchesFrom, inGioSummary, markInGio, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   commentWithMentions, gioPageFrom, idList, moveSummary, rejectAnswerFrom, rejectCardFrom, rejectSummary, emailWhen, FREE_MOVES,
   type PendingReject, type StepUndo, type MoveUndoItem, type Teammate, type GioPage,
@@ -308,7 +308,7 @@ function markStopped(run: RunRecord) {
   run.steps = run.steps.map((s) => (s.state === 'running' || s.state === 'waiting' ? { ...s, state: 'failed', detail: 'Stopped' } : s));
 }
 
-async function saveRun(run: RunRecord, release = false) {
+async function saveRun(run: RunRecord, release = false, restart = false) {
   const terminal = run.status === 'done' || run.status === 'stopped' || run.status === 'failed';
   // A Stop that landed meanwhile stands: a working stretch never writes over it.
   // Every string is made well formed first: Postgres jsonb refuses half an emoji.
@@ -328,7 +328,9 @@ async function saveRun(run: RunRecord, release = false) {
       ...(release || terminal ? { working_until: null } : {}),
     }))
     .eq('id', run.id);
-  if (!terminal) q = q.neq('status', 'stopped');
+  // A message written after Stop starts the conversation again (restart): that save is the one
+  // that may replace "stopped" (2026-12-22; before, it was refused and Gio quit at once, for good).
+  if (!terminal && !restart) q = q.neq('status', 'stopped');
   const { error } = await q;
   if (!error) return;
   console.error('[helper-agent] save failed:', error.message);
@@ -1301,6 +1303,8 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
 
     // deno-lint-ignore no-explicit-any
     let response: any;
+    // A Stop mid-step can leave a call to a tool with no answer: mend it before the AI reads it.
+    run.messages = repairTranscript(run.messages);
     try {
       response = await askModel(client, system, run.messages);
     } catch (err) {
@@ -1505,6 +1509,30 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
 
 // ---------- actions ----------
 
+/**
+ * Messages the recruiter wrote while Gio worked (2026-12-22): each is a turn of its own and
+ * joins the transcript after Gio's last step (repairTranscript puts the step's results first),
+ * so Gio reads it before its next move. Gio's instructions stay those of the turn it was on.
+ * Answers how many it took; the rest stay queued in the panel.
+ */
+async function takeQueued(ctx: Ctx, run: RunRecord, items: QueuedMessage[], carrySystem = true): Promise<number> {
+  let taken = 0;
+  const names = namesFor(run);
+  for (const item of items) {
+    if (run.turns.length >= MESSAGES_PER_THREAD) break;
+    const { briefs, jobs } = await taggedJobs(ctx, run, item.jobs, names);
+    const tagged = await taggedSearches(ctx, run, item.searches, names);
+    for (const id of tagged.ids) await linkProject(run, id, 'continued');
+    const n = run.turns.length + 1;
+    run.turns = [...run.turns, { n, text: item.text, jobs: [...jobs, ...tagged.chips], at: nowIso(), reply: null }];
+    run.messages = [...run.messages, { role: 'user', content: [{ type: 'text', text: queuedMessageText(item.text, briefs, tagged.briefs) }] }];
+    const kept = run.context.system as { turn?: number; text?: string } | null | undefined;
+    if (carrySystem && kept && typeof kept.text === 'string') run.context = { ...run.context, system: { turn: n, text: kept.text } as unknown as Json };
+    taken += 1;
+  }
+  return taken;
+}
+
 function messageText(body: Json): string {
   const raw = typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : typeof body.goal === 'string' ? body.goal : '';
   const text = raw.trim().slice(0, GOAL_MAX);
@@ -1586,8 +1614,10 @@ async function handleMessage(ctx: Ctx, body: Json) {
   run.status = 'running';
   run.error = null;
   run.finished_at = null;
-  await saveRun(run);
-  return await agentStep(ctx, run, null);
+  // More messages queued behind this one (written while Gio worked, sent once it stopped or finished).
+  const taken = await takeQueued(ctx, run, queuedFrom(body.queued), false);
+  await saveRun(run, false, true);
+  return { ...(await agentStep(ctx, run, null)), queued_taken: taken };
 }
 
 async function handleStep(ctx: Ctx, body: Json) {
@@ -1613,7 +1643,11 @@ async function handleStep(ctx: Ctx, body: Json) {
     await saveRun(run, true);
     throw new Refusal('No browser steps are waiting.', 409, 'NOT_WAITING');
   }
-  return await agentStep(ctx, run, answer, browserResults, raw?.reject ?? null);
+  // Messages written while Gio worked go in at this break, unless Gio is waiting on the recruiter.
+  const queued = queuedFrom(body.queued);
+  const between = !answer && run.status === 'running' && (!run.pending || (run.pending.kind === 'browser' && !!browserResults));
+  const taken = queued.length && between ? await takeQueued(ctx, run, queued) : 0;
+  return { ...(await agentStep(ctx, run, answer, browserResults, raw?.reject ?? null)), queued_taken: taken };
 }
 
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
