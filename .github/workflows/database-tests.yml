@@ -1,18 +1,16 @@
 name: Database Tests
 
+# Run by hand only (Allan, 2026-12-22). It can't pass yet, for two reasons:
+# - The migrations can't build a database from nothing. The first schema
+#   (jobs, members, organizations, job_requests...) predates the migration
+#   history, and the CLI skips the 152 oldest files ("<timestamp>-<uuid>.sql").
+# - The tests in supabase/tests/ are written for the live database, run in a
+#   transaction that never commits (HANDOFF.md, "How a change ships"), not for
+#   an empty local one.
+# Running on every push only put a red check on main. Making this real needs a
+# starting schema copied from the live database and a new runner: its own plan.
 on:
-  push:
-    branches: [ main, develop ]
-    paths:
-      - 'supabase/migrations/**'
-      - 'supabase/tests/**'
-      - '.github/workflows/database-tests.yml'
-  pull_request:
-    branches: [ main, develop ]
-    paths:
-      - 'supabase/migrations/**'
-      - 'supabase/tests/**'
-      - '.github/workflows/database-tests.yml'
+  workflow_dispatch:
 
 jobs:
   test:
@@ -49,7 +47,7 @@ jobs:
       
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: test-results
           path: /tmp/test_output.txt
