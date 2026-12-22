@@ -11045,6 +11045,109 @@ export type Database = {
           },
         ]
       }
+      sourcing_criteria: {
+        Row: {
+          active: boolean
+          body: string
+          created_at: string
+          created_by: string | null
+          id: string
+          job_id: string | null
+          level: string
+          origin: string
+          position: number
+          removed_at: string | null
+          removed_by: string | null
+          tenant_id: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          body: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          job_id?: string | null
+          level?: string
+          origin?: string
+          position?: number
+          removed_at?: string | null
+          removed_by?: string | null
+          tenant_id: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          active?: boolean
+          body?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          job_id?: string | null
+          level?: string
+          origin?: string
+          position?: number
+          removed_at?: string | null
+          removed_by?: string | null
+          tenant_id?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sourcing_criteria_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      sourcing_criteria_job_skips: {
+        Row: {
+          criterion_id: string
+          job_id: string
+          skipped: boolean
+          tenant_id: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          criterion_id: string
+          job_id: string
+          skipped?: boolean
+          tenant_id: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          criterion_id?: string
+          job_id?: string
+          skipped?: boolean
+          tenant_id?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sourcing_criteria_job_skips_criterion_id_fkey"
+            columns: ["criterion_id"]
+            isOneToOne: false
+            referencedRelation: "sourcing_criteria"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sourcing_criteria_job_skips_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sourcing_preview_candidates: {
         Row: {
           apollo_id: string | null
@@ -15323,6 +15426,50 @@ export type Database = {
       soft_delete_record: {
         Args: { record_id: string; table_name: string }
         Returns: Json
+      }
+      sourcing_criteria_can_edit: {
+        Args: { p_job: string; p_tenant: string }
+        Returns: boolean
+      }
+      sourcing_criteria_can_read: {
+        Args: { p_job: string; p_tenant: string }
+        Returns: boolean
+      }
+      sourcing_criteria_for: {
+        Args: { p_job?: string }
+        Returns: {
+          active: boolean
+          applies: boolean
+          body: string
+          can_edit: boolean
+          id: string
+          level: string
+          origin: string
+          position: number
+          scope: string
+          updated_at: string
+        }[]
+      }
+      sourcing_criterion_remove: {
+        Args: { p_id: string; p_removed?: boolean }
+        Returns: undefined
+      }
+      sourcing_criterion_restore: { Args: { p_id: string }; Returns: undefined }
+      sourcing_criterion_save: {
+        Args: {
+          p_active?: boolean
+          p_body: string
+          p_id: string
+          p_job: string
+          p_level?: string
+          p_origin?: string
+          p_position?: number
+        }
+        Returns: string
+      }
+      sourcing_criterion_skip: {
+        Args: { p_id: string; p_job: string; p_skip?: boolean }
+        Returns: undefined
       }
       stage_is_home_task: { Args: { _jhs: string }; Returns: boolean }
       sync_all_postings_field_order: {
