@@ -43,10 +43,16 @@ import {
   addUsage, agentSystemPrompt, queuedFrom, queuedMessageText, repairTranscript, type QueuedMessage, alreadySent, answerLine, answerResult, approvedText, askFromInput, browserResultsFrom, browserStepDetail, capFor, closePendingBlocks, gateFor, isBrowserTool, isSendTool, listJobFrom, listRowsFrom, lookupErrorWords, openableUrl, overCap, pageResultText, picksFrom, placesFrom, reportFrom, resultFor, runView, sendPermission, sendStepDetail, sendStepLabel, sendTextFrom, shouldContinue,
   collectPagesFrom, collectResultFor, collectSearchUrl, collectSummary, collectedFrom, inGioMatchesFrom, inGioSummary, markInGio, cutText, FREE_ADDS, SAVE_PER_CALL, opensCapText, fitToOpens, needsBrowse, opensLeft, saveGate, saveOutcomesFrom, saveResultFor, saveRowsFrom, saveSummary, linkedinIdsInUrl, linkedinLookups, linkedinNameKey, linkedinSearchResult, linkedinSearchUrl, pageListFrom, refLabel, spendPermission, stepDetail, stepLabel, threadSummary, toolResultText, toolUses, turnsFrom, userMessage, wellFormed,
   commentWithMentions, gioPageFrom, idList, moveSummary, rejectAnswerFrom, rejectCardFrom, rejectSummary, emailWhen, FREE_MOVES,
-  type PendingReject, type StepUndo, type MoveUndoItem, type Teammate, type GioPage,
+  type PendingCriteria, type PendingReject, type StepUndo, type MoveUndoItem, type Teammate, type GioPage,
   type AgentContext, type AgentJob, type BrowserCall, type KnownLinkedinIds, type LinkedinIdKind, type BrowserResult, type HeldResult, type ListData, type Names, type PageNow, type PageState, type Pending, type PendingSend, type Permission, type StepAdded, type RunRow, type RunStatus, type SendAction, type Step, type Turn, type TurnJob, type TaggedSearch, type Usage, searchBrief,
 } from "../_shared/helperAgent.ts";
 import { noteLimitFrom, noteProblems, noteVersionFrom, versionLabel } from "../_shared/outreachNotes.ts";
+import {
+  CHECKS_PER_DAY, PERSON_JUDGE_SCHEMA, PERSON_JUDGE_SYSTEM, ROWS_JUDGE_SCHEMA, ROWS_JUDGE_SYSTEM, ROWS_PER_JUDGE,
+  appliedFromRows, approvedCriteria, cardAnswerFrom, cardCriteria, checksFrom, criteriaBlock, criteriaKey, criteriaRowsFrom,
+  factsText, jobApprovedBefore, jsonFromText, overallOf, personKey, profileText, reasonOf, rowChecksFrom, rowOut, rowText, tenureFacts,
+  type CriteriaRow, type Position, type SearchCriterion,
+} from "../_shared/sourcingChecks.ts";
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -716,9 +722,13 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       const projectId = typeof input.project_id === 'string' ? input.project_id : null;
       const step = projectId ? [...run.steps].reverse().find((s) => s.kind === 'list' && s.data?.project_id === projectId) : null;
       if (!step || !step.data) return { data: { error: 'No search with that project_id in this conversation; call find_people first.' }, error: true };
-      const { title, picks } = picksFrom(input, step.data.rows);
+      const { title, picks: asked } = picksFrom(input, step.data.rows);
+      // Someone who didn't make it on the criteria is never a pick (2026-12-22).
+      const outOf = (k: string) => step.data!.rows.find((r) => r.key === k)?.out ?? null;
+      const picks = asked.filter((p) => !outOf(p.key));
+      const leftOut = asked.filter((p) => outOf(p.key)).map((p) => ({ key: p.key, why: outOf(p.key) }));
       setStep(run, step.id, { data: { ...step.data, title, picks } });
-      return { data: { picked: picks.length, picks }, error: false };
+      return { data: { picked: picks.length, picks, ...(leftOut.length ? { not_picked: leftOut, rule: 'These didn\u2019t make it on the criteria; they stay under Didn\u2019t make it.' } : {}) }, error: false };
     }
     case 'list_people': {
       const jobId = typeof input.job_id === 'string' ? input.job_id : null;
@@ -726,11 +736,13 @@ async function runTool(ctx: Ctx, run: RunRecord, name: string, input: Json, name
       const job = jobId && (known || names.jobs[jobId]) ? { id: jobId, title: known?.title ?? names.jobs[jobId], job_code: known?.job_code ?? null } : null;
       const browser = (run.context.browser ?? null) as { url?: string | null; kind?: string | null } | null;
       const pageUrl = browser && (browser.kind === 'search' || browser.kind === 'recruiter') && typeof browser.url === 'string' ? browser.url : null;
+      if (!approvedCriteria(run.context, criteriaKey(job?.id ?? null))) return { data: { error: 'First call propose_criteria for this search (job_id, or none for the talent pool), so everyone on the card is checked against what the recruiter approved; then list_people again.' }, error: true };
       const read = pageListFrom(input, `page_${newId().slice(0, 8)}`, pageUrl, job);
       if (!read.rows.length) return { data: { error: 'No one with a LinkedIn profile address to list. Read the search page first and pass each person\'s profile address.' }, error: true };
-      const list = await withInGio(ctx, read);
+      const list = await checkList(await withInGio(ctx, read), await criteriaForSearch(ctx, run, job?.id ?? null));
       const inGio = list.rows.filter((r) => r.lane === 'gio').map((r) => `${r.key} ${r.name}${r.in_job === true ? ' (already in the job)' : ''}`);
-      return { data: { listed: list.rows.length, project_id: list.project_id, ...(inGio.length ? { already_in_gio: inGio, note: 'Tell the recruiter who is already in Gio.' } : {}) }, error: false, list };
+      const out = list.rows.filter((r) => r.out).map((r) => `${r.key} ${r.name}: ${r.out}`);
+      return { data: { listed: list.rows.length, project_id: list.project_id, ...(inGio.length ? { already_in_gio: inGio, note: 'Tell the recruiter who is already in Gio.' } : {}), ...(out.length ? { didnt_make_it: out, rule: 'Shown under Didn\u2019t make it on the card; never pick or save them unless the recruiter asks.' } : {}) }, error: false, list };
     }
     case 'linkedin_search': {
       const known = await knownLinkedinIds(run.tenant_id, linkedinLookups(input));
@@ -1112,7 +1124,8 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
       const target = (call.input.target ?? null) as { kind?: string; job_id?: string } | null;
       const added = savedNow.length ? { count: savedNow.length, names: savedNow.map((o) => o.name).slice(0, 25), label: target?.kind === 'job' ? label : 'Talent pool', job_id: target?.kind === 'job' && typeof target.job_id === 'string' ? target.job_id : null } : undefined;
       setStep(run, call.id, { state: failed ? 'failed' : 'done', detail: failed ? (result.error ?? 'Did not go through') : saveSummary(outcomes, label), ...(added ? { added } : {}) });
-      const content = failed ? pageResultText(result, null) : JSON.stringify(saveResultFor(outcomes, later, limited, label));
+      const leftOut = Array.isArray(call.input.left_out) ? call.input.left_out : [];
+      const content = failed ? pageResultText(result, null) : JSON.stringify({ ...saveResultFor(outcomes, later, limited, label), ...(leftOut.length ? { not_saved_list_check: leftOut, not_saved_rule: 'They didn\u2019t make it on the list check and were not opened. The recruiter can tick them on the card and Save there.' } : {}) });
       blocks.push({ type: 'tool_result', tool_use_id: call.id, content, ...(failed ? { is_error: true } : {}) });
       continue;
     }
@@ -1122,7 +1135,12 @@ async function applyBrowserResults(ctx: Ctx, run: RunRecord, raw: unknown): Prom
       const jobId = typeof call.input.job_id === 'string' ? call.input.job_id : null;
       const known = jobId ? ((Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string; job_code?: string | null }>).find((j) => j.id === jobId) : null;
       const job = jobId && (known || namesFor(run).jobs[jobId]) ? { id: jobId, title: known?.title ?? namesFor(run).jobs[jobId], job_code: known?.job_code ?? null } : null;
-      const list = await withInGio(ctx, pageListFrom({ title: call.input.title ?? 'People from LinkedIn', filters: call.input.filters ?? null, people: collected.people }, `page_${newId().slice(0, 8)}`, url, job));
+      const snippets = new Map(collected.people.map((p) => [p.linkedin_url, p.snippet]));
+      const list = await checkList(
+        await withInGio(ctx, pageListFrom({ title: call.input.title ?? 'People from LinkedIn', filters: call.input.filters ?? null, people: collected.people }, `page_${newId().slice(0, 8)}`, url, job)),
+        await criteriaForSearch(ctx, run, job?.id ?? null),
+        snippets,
+      );
       const asked = typeof call.input.pages === 'number' ? call.input.pages : 1;
       if (url) {
         const kept = (Array.isArray(run.context.li_urls) ? run.context.li_urls : []).filter((u): u is string => typeof u === 'string' && u !== url);
@@ -1237,7 +1255,7 @@ async function answerReject(ctx: Ctx, run: RunRecord, pending: PendingReject, ye
   });
 }
 
-async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null; choice?: number | null } | null, browserResults: unknown = null, rejectRaw: unknown = null) {
+async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text: string | null; choice?: number | null } | null, browserResults: unknown = null, rejectRaw: unknown = null, criteriaRaw: unknown = null) {
   if (run.pending && run.pending.kind === 'ask') {
     if (!answer) {
       await saveRun(run, true);
@@ -1269,6 +1287,13 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
       return { run: viewOf(run), continue: false };
     }
     await answerReject(ctx, run, run.pending, answer.yes, rejectRaw);
+    await saveRun(run);
+  } else if (run.pending && run.pending.kind === 'criteria') {
+    if (!answer) {
+      await saveRun(run, true);
+      return { run: viewOf(run), continue: false };
+    }
+    await answerCriteria(ctx, run, run.pending, answer.yes, criteriaRaw);
     await saveRun(run);
   } else if (run.pending && run.pending.kind === 'browser') {
     if (!browserResults) {
@@ -1341,8 +1366,16 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
     let ask: { id: string; input: Json } | null = null;
     let send: BrowserCall | null = null;
     let reject: { id: string; input: Json; card: Omit<PendingReject, 'kind' | 'id' | 'held'> } | null = null;
+    let crit: Omit<PendingCriteria, 'kind' | 'held'> | null = null;
     const browserCalls: BrowserCall[] = [];
     for (const u of uses) {
+      if (u.name === 'propose_criteria') {
+        // The criteria a search is checked against (2026-12-22): a card the recruiter approves, once per job.
+        const r = await proposeCriteria(ctx, run, u.id, u.input, names, !!crit);
+        if (r.card) crit = r.card;
+        else results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(r.result), ...(r.error ? { is_error: true } : {}) });
+        continue;
+      }
       if (u.name === 'reject_candidates') {
         // A rejection is a card the recruiter answers (2026-12-21): one per round, never straight through.
         const refuse = (why: string) => results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: why }), is_error: true });
@@ -1390,9 +1423,14 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         const refuse = (why: string) => results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: why }), is_error: true });
         const projectId = typeof u.input.project_id === 'string' ? u.input.project_id : null;
         const listStep = projectId ? [...run.steps].reverse().find((st) => st.kind === 'list' && st.data?.project_id === projectId) : null;
-        const all = listStep?.data ? saveRowsFrom(listStep.data, u.input.keys) : [];
+        const wanted = listStep?.data ? saveRowsFrom(listStep.data, u.input.keys) : [];
+        // Who didn't make it on the list check isn't opened (2026-12-22); the card's own Save can still take them.
+        const outOf = (k: string) => listStep?.data?.rows.find((r) => r.key === k)?.out ?? null;
+        const all = wanted.filter((r) => !outOf(r.key));
+        const leftOut = wanted.filter((r) => outOf(r.key)).map((r) => ({ name: r.name, why: outOf(r.key) }));
         if (!listStep?.data) refuse('No list card with that project_id in this conversation.');
         else if (browserCalls.length) refuse('Not run: a save goes on its own. Call it again once the other steps are answered.');
+        else if (!all.length && leftOut.length) refuse(`Not saved: everyone asked for didn\u2019t make it on the criteria (${leftOut.map((x) => `${x.name}: ${x.why}`).join('; ')}). The recruiter can tick them on the card and Save there.`);
         else if (!all.length) refuse('None of those rows can be saved: pass the keys of rows with a LinkedIn profile address or a Gio candidate.');
         else {
           const gate = saveGate(all.length, run.usage, run.permissions, u.input.permission_id);
@@ -1408,13 +1446,17 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
               if (gate.permission) run.permissions = spendPermission(run.permissions, gate.permission.id, Math.max(0, Math.min(rows.length, SAVE_PER_CALL) - Math.max(0, FREE_ADDS - run.usage.adds)));
               const batch = rows.slice(0, SAVE_PER_CALL);
               const later = rows.slice(SAVE_PER_CALL).map((r) => r.key);
-              browserCalls.push({ id: u.id, name: 'save_people', input: { rows: batch, target, label, later, limited: held.length } as unknown as Json });
+              browserCalls.push({ id: u.id, name: 'save_people', input: { rows: batch, target, label, later, limited: held.length, ...(leftOut.length ? { left_out: leftOut } : {}) } as unknown as Json });
               const opened = batch.filter(needsBrowse).length;
               counts.opensLastHour += opened;
               counts.opensToday += opened;
             }
           }
         }
+        continue;
+      }
+      if (u.name === 'collect_search' && !approvedCriteria(run.context, criteriaKey(typeof u.input.job_id === 'string' && u.input.job_id ? u.input.job_id : null))) {
+        results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify({ error: 'First call propose_criteria for this search (job_id, or none for the talent pool): everyone collected is checked against what the recruiter approved, and the search should be built from it. Then collect_search again.' }), is_error: true });
         continue;
       }
       if (u.name === 'collect_search') {
@@ -1466,9 +1508,21 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
         results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
       }
       if (reject) results.push({ type: 'tool_result', tool_use_id: reject.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
+      if (crit) results.push({ type: 'tool_result', tool_use_id: crit.id, content: JSON.stringify({ error: 'Not run: ask the question first, then call this once it is answered.' }), is_error: true });
       const q = askFromInput(ask.input);
       pushStep(run, { id: ask.id, kind: 'ask', label: q.question, detail: q.detail, state: 'waiting' });
       run.pending = { kind: 'ask', id: ask.id, question: q.question, detail: q.detail, permission: q.permission, count: q.count, options: q.options, other_label: q.other_label, held: results };
+      run.status = 'waiting';
+      break;
+    }
+    if (crit) {
+      // The criteria come before anything else in the round: a search waits for what it is checked against.
+      for (const c of [...browserCalls, ...(send ? [send] : [])]) {
+        results.push({ type: 'tool_result', tool_use_id: c.id, content: JSON.stringify({ error: 'Not run: the recruiter approves the criteria first; call this again once they have.' }), is_error: true });
+      }
+      if (reject) results.push({ type: 'tool_result', tool_use_id: reject.id, content: JSON.stringify({ error: 'Not run: one card at a time; call this again once the criteria are approved.' }), is_error: true });
+      pushStep(run, { id: crit.id, kind: 'tool', label: 'What Gio will check', detail: 'Waiting for your OK', state: 'waiting' });
+      run.pending = { kind: 'criteria', ...crit, held: results };
       run.status = 'waiting';
       break;
     }
@@ -1505,6 +1559,304 @@ async function agentStep(ctx: Ctx, run: RunRecord, answer: { yes: boolean; text:
 
   await saveRun(run, true);
   return { run: viewOf(run), continue: shouldContinue(run.status, run.pending) };
+}
+
+// ---------- sourcing criteria (2026-12-22, phase 2) ----------
+// What a search is checked against: Virgilio's standing criteria and the job's own, approved on a
+// card once per job (or per conversation for the talent pool). Gio judges each person per
+// criterion: from the row on a list card, and from the full profile before saving, where the
+// time at the company is worked out from the dates (tenureFacts), never guessed.
+
+async function criteriaRows(ctx: Ctx, jobId: string | null): Promise<CriteriaRow[]> {
+  const { data, error } = await ctx.user.rpc('sourcing_criteria_for', { p_job: jobId });
+  if (error) {
+    console.warn('[helper-agent] criteria read failed:', error.message);
+    return [];
+  }
+  return criteriaRowsFrom(data);
+}
+
+/** What a search on this job is checked against: what the recruiter approved here, else what applies in Gio. */
+async function criteriaForSearch(ctx: Ctx, run: RunRecord, jobId: string | null): Promise<SearchCriterion[]> {
+  const approved = approvedCriteria(run.context, criteriaKey(jobId));
+  if (approved) return approved;
+  return appliedFromRows(await criteriaRows(ctx, jobId));
+}
+
+function keepCriteria(run: RunRecord, jobId: string | null, items: SearchCriterion[], how: 'card' | 'before') {
+  const all = run.context.criteria && typeof run.context.criteria === 'object' ? { ...(run.context.criteria as Json) } : {};
+  all[criteriaKey(jobId)] = { items, how, at: nowIso() };
+  run.context = { ...run.context, criteria: all as unknown as Json };
+}
+
+function jobTitleFor(run: RunRecord, names: Names, jobId: string | null): string | null {
+  if (!jobId) return null;
+  const known = ((Array.isArray(run.context.jobs) ? run.context.jobs : []) as Array<{ id: string; title: string }>).find((j) => j.id === jobId);
+  return known?.title ?? names.jobs[jobId] ?? null;
+}
+
+function criteriaLine(n: number, jobTitle: string | null): string {
+  return `Checking ${n === 1 ? '1 criterion' : `${n} criteria`}${jobTitle ? ` for ${jobTitle}` : ''}`;
+}
+
+/** One short judging call, answered as JSON in the given shape (structured output). */
+async function judge(system: string, user: string, schema: Json, maxTokens: number): Promise<unknown> {
+  // deno-lint-ignore no-explicit-any
+  const params: any = {
+    model: AGENT_MODEL,
+    max_tokens: maxTokens,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    thinking: { type: 'adaptive' },
+    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+    system,
+    messages: [{ role: 'user', content: wellFormed(user) }],
+  };
+  const res = await anthropic().beta.messages.create(params);
+  if (res.stop_reason === 'refusal') return null;
+  const text = (res.content as Array<{ type: string; text?: string }>).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('');
+  return jsonFromText(text);
+}
+
+/**
+ * The list check: every row against the criteria, from what the row shows. A must the row shows
+ * unmet (a current title that is another job) puts them under Didn't make it; what a row can't
+ * show (time at the company) waits for the save. A batch that can't be checked stays in.
+ */
+async function checkList(list: ListData, criteria: SearchCriterion[], snippets?: Map<string, string | null>): Promise<ListData> {
+  if (!criteria.length || !list.rows.length) return list;
+  const block = criteriaBlock(criteria);
+  const batches: ListData['rows'][] = [];
+  for (let i = 0; i < list.rows.length; i += ROWS_PER_JUDGE) batches.push(list.rows.slice(i, i + ROWS_PER_JUDGE));
+  const found = new Map<string, ReturnType<typeof checksFrom>>();
+  await Promise.all(batches.map(async (rows) => {
+    const text = `CRITERIA\n${block}\n\nPEOPLE (one a line)\n${rows.map((r) => rowText({ ...r, headline: r.linkedin_url ? snippets?.get(r.linkedin_url) ?? null : null })).join('\n')}`;
+    try {
+      for (const [k, v] of rowChecksFrom(await judge(ROWS_JUDGE_SYSTEM, text, ROWS_JUDGE_SCHEMA, 12_000), criteria)) found.set(k, v);
+    } catch (err) {
+      console.warn('[helper-agent] list check failed:', err instanceof Error ? err.message : err);
+    }
+  }));
+  const rows = list.rows.map((r) => {
+    const c = found.get(r.key);
+    if (!c) return r;
+    return { ...r, checks: c.map((x) => ({ body: x.body, level: x.level, verdict: x.verdict, evidence: x.evidence })), out: rowOut(c) };
+  });
+  const out = new Set(rows.filter((r) => r.out).map((r) => r.key));
+  return { ...list, rows, picks: list.picks ? list.picks.filter((p) => !out.has(p.key)) : null };
+}
+
+type ProposeOutcome = { card: Omit<PendingCriteria, 'kind' | 'held'>; result?: undefined; error?: undefined } | { card?: undefined; result: Json; error: boolean };
+
+/** propose_criteria: what was approved already, what a job approved before, or a card for the recruiter. */
+async function proposeCriteria(ctx: Ctx, run: RunRecord, id: string, input: Json, names: Names, busy: boolean): Promise<ProposeOutcome> {
+  if (busy) return { result: { error: 'One criteria card at a time; call this again once the first is answered.' }, error: true };
+  const jobId = typeof input.job_id === 'string' && input.job_id ? input.job_id : null;
+  const change = input.change === true;
+  const jobTitle = jobTitleFor(run, names, jobId);
+  const approved = approvedCriteria(run.context, criteriaKey(jobId));
+  if (approved && !change) {
+    return { result: { approved: approved.map((c) => ({ criterion: c.body, level: c.level })), note: 'Already approved in this conversation.', next: 'Build the search from them.' }, error: false };
+  }
+  const rows = await criteriaRows(ctx, jobId);
+  if (!change && jobApprovedBefore(rows)) {
+    const items = appliedFromRows(rows);
+    keepCriteria(run, jobId, items, 'before');
+    pushStep(run, { kind: 'tool', label: criteriaLine(items.length, jobTitle), detail: items.map((c) => c.body).join(' \u00b7 '), state: 'done' });
+    return {
+      result: { approved: items.map((c) => ({ criterion: c.body, level: c.level })), how: 'Approved for this job before. The recruiter can ask to change them.', next: 'Build the search from them.' },
+      error: false,
+    };
+  }
+  let canEdit = !jobId;
+  if (jobId) {
+    const { data } = await ctx.user.rpc('sourcing_criteria_can_edit', { p_tenant: ctx.tenantId, p_job: jobId });
+    canEdit = data === true;
+  }
+  const items = cardCriteria(rows, input.suggestions, canEdit, !!jobId);
+  return { card: { id, job_id: jobId, job_title: jobTitle, items, can_add: canEdit } };
+}
+
+/**
+ * The recruiter pressed Use these on the card. A standing criterion set aside is set aside for
+ * the job (or just this conversation, for the talent pool or someone who can't edit the job);
+ * the job's own are changed or removed (soft, as everywhere); new ones are saved for the job
+ * when the recruiter may edit it, else kept for this conversation only.
+ */
+async function answerCriteria(ctx: Ctx, run: RunRecord, pending: PendingCriteria, yes: boolean, raw: unknown): Promise<void> {
+  const reply = (content: Json) => {
+    run.messages = [...run.messages, { role: 'user', content: [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify(content) }] }];
+    run.pending = null;
+    run.status = 'running';
+  };
+  if (!yes) {
+    setStep(run, pending.id, { state: 'answered', detail: 'Not approved' });
+    reply({ answer: 'not_approved', rule: 'The recruiter didn\u2019t approve the criteria. Ask what they want checked before you search.' });
+    return;
+  }
+  const a = cardAnswerFrom(raw, pending.items);
+  if (a.ok === false) {
+    await saveRun(run, true);
+    throw new Refusal(a.why, 400, 'BAD_ANSWER');
+  }
+  const jobId = pending.job_id;
+  const items: SearchCriterion[] = [];
+  const problems: string[] = [];
+  let saved = 0;
+  let own = 0;
+  const call = async (fn: string, args: Json): Promise<unknown> => {
+    const { data, error } = await ctx.user.rpc(fn, args);
+    if (error) {
+      problems.push(error.message);
+      return null;
+    }
+    return data ?? true;
+  };
+  for (const line of a.lines) {
+    const was = pending.items.find((o) => o.key === line.key) ?? null;
+    if (was && was.scope === 'playbook' && was.id) {
+      if (jobId && pending.can_add && line.on !== was.on) await call('sourcing_criterion_skip', { p_job: jobId, p_id: was.id, p_skip: !line.on });
+      if (line.on) items.push({ id: was.id, body: was.body, level: was.level, scope: 'playbook' });
+      continue;
+    }
+    if (was && was.scope === 'job' && was.id) {
+      if (line.removed) await call('sourcing_criterion_remove', { p_id: was.id, p_removed: true });
+      else if (was.editable && (line.body !== was.body || line.level !== was.level || line.on !== was.on)) {
+        await call('sourcing_criterion_save', { p_id: was.id, p_job: jobId, p_body: line.body, p_level: line.level, p_active: line.on, p_position: null, p_origin: 'person' });
+      }
+      if (line.on && !line.removed) items.push({ id: was.id, body: line.body, level: line.level, scope: 'job' });
+      continue;
+    }
+    // Gio's suggestion or the recruiter's own line.
+    if (!line.on || line.removed) continue;
+    if (jobId && pending.can_add) {
+      const origin = was && was.scope === 'new' && line.body === was.body ? 'gio' : 'person';
+      const newId = await call('sourcing_criterion_save', { p_id: null, p_job: jobId, p_body: line.body, p_level: line.level, p_active: true, p_position: null, p_origin: origin });
+      if (typeof newId === 'string') {
+        saved += 1;
+        items.push({ id: newId, body: line.body, level: line.level, scope: 'job' });
+        continue;
+      }
+    }
+    items.push({ id: `s_${++own}`, body: line.body, level: line.level, scope: 'search' });
+  }
+  keepCriteria(run, jobId, items, 'card');
+  setStep(run, pending.id, {
+    state: 'done',
+    label: criteriaLine(items.length, pending.job_title),
+    detail: items.length ? items.map((c) => c.body).join(' \u00b7 ') : 'No criteria for this search',
+  });
+  reply({
+    approved: items.map((c) => ({ criterion: c.body, level: c.level })),
+    ...(jobId ? { saved_for_job: saved > 0 || items.some((c) => c.scope === 'job') } : { for: 'this conversation' }),
+    ...(problems.length ? { not_saved_in_gio: [...new Set(problems)].slice(0, 3), note: 'Some changes were kept for this conversation only.' } : {}),
+    next: 'Build the search from these criteria, then search.',
+  });
+}
+
+/**
+ * One person against the search's criteria, before they are saved (the extension asks for each).
+ * From the profile Gio just read, or the Gio record (positions in candidate_work_experience). The
+ * check is recorded in sourcing_checks; chrome-extension-api's add saves only with a passed check
+ * or a Save anyway. Answers { check: null } when the search has no criteria.
+ */
+async function handleCheck(ctx: Ctx, body: Json) {
+  const runId = typeof body.run_id === 'string' ? body.run_id : null;
+  if (!runId) throw new Refusal('run_id is needed.', 400, 'BAD_REQUEST');
+  const run = await loadRun(ctx, runId);
+  const target = (body.target ?? {}) as { kind?: string; job_id?: string };
+  const jobId = target.kind === 'job' && typeof target.job_id === 'string' ? target.job_id : null;
+  const criteria = await criteriaForSearch(ctx, run, jobId);
+  if (!criteria.length) return { check: null };
+
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { count } = await admin.from('sourcing_checks').select('id', { count: 'exact', head: true }).eq('user_id', ctx.caller.userId).gte('created_at', since);
+  if ((count ?? 0) >= CHECKS_PER_DAY) throw new Refusal(`Gio has checked ${CHECKS_PER_DAY} people for you today. It can check more tomorrow.`, 429, 'CHECK_CAP');
+
+  let name = '';
+  let linkedinUrl: string | null = null;
+  let candidateId: string | null = null;
+  let profile = '';
+  let positions: Position[] = [];
+  let hint: { title?: string | null; company?: string | null } = {};
+  if (typeof body.candidate_id === 'string' && body.candidate_id) {
+    const { data: c } = await ctx.user
+      .from('candidates')
+      .select('id, candidate_name, linkedin_url, role_current, current_job_title, company_current, location_city, location_country, bio, skills')
+      .eq('id', body.candidate_id)
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (!c) throw new Refusal('This candidate is not one you can open.', 404, 'NOT_FOUND');
+    const row = c as Json;
+    const { data: exp } = await ctx.user
+      .from('candidate_work_experience')
+      .select('company_name, job_title, start_date, end_date, is_current, description')
+      .eq('candidate_id', row.id as string)
+      .order('start_date', { ascending: false, nullsFirst: false })
+      .limit(25);
+    positions = ((exp ?? []) as Json[])
+      .filter((e) => typeof e.company_name === 'string' && typeof e.job_title === 'string')
+      .map((e) => ({ title: e.job_title as string, company: e.company_name as string, start_date: (e.start_date as string | null) ?? null, end_date: (e.end_date as string | null) ?? null, is_current: e.is_current === true, description: (e.description as string | null) ?? null }));
+    candidateId = row.id as string;
+    name = (row.candidate_name as string | null) ?? '';
+    linkedinUrl = normalizeLinkedinUrl((row.linkedin_url as string | null) ?? null);
+    hint = { title: (row.role_current as string | null) ?? (row.current_job_title as string | null) ?? null, company: (row.company_current as string | null) ?? null };
+    profile = profileText({
+      name, current_title: hint.title, current_company: hint.company,
+      location: [row.location_city, row.location_country].filter((x) => typeof x === 'string' && x).join(', ') || null,
+      about: (row.bio as string | null) ?? null, skills: Array.isArray(row.skills) ? (row.skills as string[]) : null, experience: positions,
+    });
+  } else {
+    const raw = (body.person ?? null) as Json | null;
+    const person = raw ? shapePerson(raw, typeof raw.linkedin_url === 'string' ? raw.linkedin_url : null) : null;
+    if (!person || !person.name) throw new Refusal('Gio needs the profile it read to check this person.', 400, 'BAD_REQUEST');
+    name = person.name;
+    linkedinUrl = person.linkedin_url;
+    positions = person.experience;
+    hint = { title: person.current_title, company: person.current_company };
+    profile = profileText({
+      name: person.name, headline: person.headline, current_title: person.current_title, current_company: person.current_company,
+      location: [person.location_city, person.location_state, person.location_country].filter(Boolean).join(', ') || null,
+      about: person.about, skills: person.skills, experience: person.experience,
+    });
+  }
+  // Someone in Gio is checked by their record, anyone else by their LinkedIn address (the add step keys the same way).
+  const key = candidateId ? personKey(null, candidateId) : personKey(linkedinUrl, null);
+  if (!key) throw new Refusal('Gio needs a LinkedIn address or a Gio record to check this person.', 400, 'BAD_REQUEST');
+
+  const facts = tenureFacts(positions, new Date(), hint);
+  const text = `CRITERIA\n${criteriaBlock(criteria)}\n\n${factsText(facts)}\n\nPROFILE\n${profile}`;
+  let raw: unknown = null;
+  try {
+    raw = await judge(PERSON_JUDGE_SYSTEM, text, PERSON_JUDGE_SCHEMA, 6000);
+  } catch (err) {
+    console.error('[helper-agent] check failed:', err instanceof Error ? err.message : err);
+  }
+  if (!raw) throw new Refusal(`Gio couldn\u2019t check ${name || 'this person'} against the criteria. Try again in a moment.`, 502, 'CHECK_FAILED');
+  const checks = checksFrom(raw, criteria);
+  const verdict = overallOf(checks);
+  const reason = reasonOf(checks);
+  const { data: row, error } = await admin
+    .from('sourcing_checks')
+    .insert({
+      tenant_id: run.tenant_id, run_id: run.id, user_id: ctx.caller.userId, job_id: jobId, person_key: key, name: name || null,
+      linkedin_url: linkedinUrl, candidate_id: candidateId, verdict, checks, facts,
+    })
+    .select('id')
+    .single();
+  if (error || !row) {
+    console.error('[helper-agent] check insert failed:', error?.message);
+    throw new Refusal('Gio couldn\u2019t keep the check. Try again in a moment.', 500, 'FAILED');
+  }
+  return {
+    check: {
+      id: (row as { id: string }).id,
+      verdict,
+      reason,
+      checks: checks.map((c) => ({ body: c.body, level: c.level, verdict: c.verdict, evidence: c.evidence })),
+      facts: { current_title: facts.current_title, current_company: facts.current_company, months_at_company: facts.months_at_company, months_in_role: facts.months_in_role },
+    },
+  };
 }
 
 // ---------- actions ----------
@@ -1594,8 +1946,8 @@ async function handleMessage(ctx: Ctx, body: Json) {
   const head: unknown[] = [];
   if (run.pending) {
     // The recruiter wrote instead of answering or running the steps: everything waiting closes without a yes.
-    if (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject') {
-      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'ask' ? `Replied: ${cutText(text, 200)}` : 'Skipped: you wrote instead' });
+    if (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject' || run.pending.kind === 'criteria') {
+      setStep(run, run.pending.id, { state: 'answered', detail: run.pending.kind === 'ask' ? `Replied: ${cutText(text, 200)}` : run.pending.kind === 'criteria' ? 'You wrote instead' : 'Skipped: you wrote instead' });
     } else {
       for (const c of run.pending.calls) setStep(run, c.id, { state: 'failed', detail: 'Not run: you wrote first' });
     }
@@ -1633,7 +1985,7 @@ async function handleStep(ctx: Ctx, body: Json) {
     if (existing.status === 'running' || existing.status === 'waiting') throw new Refusal('Gio is still working on this conversation.', 409, 'BUSY');
     return { run: viewOf(existing), continue: false };
   }
-  const waitingOnAnswer = run.pending && (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject');
+  const waitingOnAnswer = run.pending && (run.pending.kind === 'ask' || run.pending.kind === 'send' || run.pending.kind === 'reject' || run.pending.kind === 'criteria');
   if (answer && (!waitingOnAnswer || (typeof raw?.id === 'string' && raw.id !== (run.pending as { id: string }).id))) {
     await saveRun(run, true);
     throw new Refusal('That question is not waiting any more.', 409, 'NOT_WAITING');
@@ -1647,7 +1999,7 @@ async function handleStep(ctx: Ctx, body: Json) {
   const queued = queuedFrom(body.queued);
   const between = !answer && run.status === 'running' && (!run.pending || (run.pending.kind === 'browser' && !!browserResults));
   const taken = queued.length && between ? await takeQueued(ctx, run, queued) : 0;
-  return { ...(await agentStep(ctx, run, answer, browserResults, raw?.reject ?? null)), queued_taken: taken };
+  return { ...(await agentStep(ctx, run, answer, browserResults, raw?.reject ?? null, raw?.criteria ?? null)), queued_taken: taken };
 }
 
 /** The panel did something itself (saved a list to a job): a step in the thread and a note for Gio's next message. */
@@ -1882,6 +2234,7 @@ serve(async (req) => {
       case 'step': return json(await handleStep(ctx, body));
       case 'note': return json(await handleNote(ctx, body));
       case 'save_reserve': return json(await handleSaveReserve(ctx, body));
+      case 'check': return json(await handleCheck(ctx, body));
       case 'undo': return json(await handleUndo(ctx, body));
       case 'stop': return json(await handleStop(ctx, body));
       case 'get': return json(await handleGet(ctx, body));

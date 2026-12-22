@@ -18,6 +18,7 @@
  */
 import { type AskDossier, type AskJob, type AskPerson, dossierBlock, personBlock } from './helperGio.ts'
 import { firstNameOf, outreachGuide } from './outreachNotes.ts'
+import type { CardCriterion } from './sourcingChecks.ts'
 
 export const AGENT_MODEL = 'claude-opus-5-5'
 export const AGENT_EFFORT = 'medium'
@@ -96,6 +97,18 @@ export interface ListRow {
   in_place: boolean | null
   /** Already in the list's job (1.3.6): set on page lists by lookup_many; absent on older rows. */
   in_job?: boolean | null
+  /** The search's criteria checked against what the row shows (2026-12-22): one line each. */
+  checks?: RowCheck[] | null
+  /** Why they didn't make it (a must the row itself shows unmet); null or absent when they did. */
+  out?: string | null
+}
+
+/** One criterion checked on a row, as the card shows it. */
+export interface RowCheck {
+  body: string
+  level: 'must' | 'prefer'
+  verdict: 'met' | 'not_met' | 'unknown'
+  evidence: string
 }
 
 export interface ListPick {
@@ -308,7 +321,23 @@ export interface PendingReject {
   held: HeldResult[]
 }
 
-export type Pending = PendingAsk | PendingBrowser | PendingSend | PendingReject
+/**
+ * The "What I'll check" card (2026-12-22): the criteria a search will be checked against,
+ * waiting for the recruiter to approve or change them.
+ */
+export interface PendingCriteria {
+  kind: 'criteria'
+  /** The propose_criteria call's id: the answer goes back under it. */
+  id: string
+  job_id: string | null
+  job_title: string | null
+  items: CardCriterion[]
+  /** The recruiter may add lines of their own (for a job, only those who may edit it). */
+  can_add: boolean
+  held: HeldResult[]
+}
+
+export type Pending = PendingAsk | PendingBrowser | PendingSend | PendingReject | PendingCriteria
 
 /** The browser tools: run by the extension, never on the server. */
 export const BROWSER_TOOLS = ['open_page', 'read_page', 'click', 'type_text', 'scroll'] as const
@@ -500,6 +529,9 @@ export function closePendingBlocks(pending: Pending, text: string): HeldResult[]
   }
   if (pending.kind === 'reject') {
     return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'skipped', note: cutText(text.trim(), 1000), rule: 'The recruiter wrote instead of pressing Reject. Nobody was rejected; follow what they wrote.' }) }]
+  }
+  if (pending.kind === 'criteria') {
+    return [...pending.held, { type: 'tool_result', tool_use_id: pending.id, content: JSON.stringify({ answer: 'not_approved', note: cutText(text.trim(), 1000), rule: 'The recruiter wrote instead of approving the criteria. Nothing was saved. Follow what they wrote; before a search, call propose_criteria again with what they said.' }) }]
   }
   return [
     ...pending.held,
@@ -818,6 +850,20 @@ export const AGENT_TOOLS = [
     false,
   ),
   tool(
+    'propose_criteria',
+    'The sourcing criteria a search is checked against (2026-12-22): call it once the job (or "No job") is settled, before you search. job_id for a job\'s search, none for the talent pool. suggestions: what you would check for this search beyond what Gio already holds, from the brief and the request, each { body, level }: body in a recruiter\'s plain words about what a profile can show (the current title and what it means, time at the company, the kind of company, place, language), level must (someone who fails it is not saved) or prefer. Gio adds Virgilio\'s standing criteria and the job\'s own. A job whose criteria were approved before answers at once with them; otherwise the recruiter gets a card to approve or change them and the answer comes back with what they approved. change true when the recruiter asks to change the criteria: the card shows again.',
+    {
+      job_id: SN,
+      suggestions: {
+        type: 'array',
+        items: { type: 'object', properties: { body: S, level: { type: 'string', enum: ['must', 'prefer'] } }, required: ['body', 'level'], additionalProperties: false },
+      },
+      change: { type: 'boolean' },
+    },
+    [],
+    false,
+  ),
+  tool(
     'share_plan',
     'Show the recruiter your plan for a task of several steps, in one or two plain sentences (what you will do, where, how many), before you start it. Then start at once in the same turn: the recruiter can stop you. Once per message, before the first step.',
     { plan: S },
@@ -1057,6 +1103,7 @@ export function agentSystemPrompt(ctx: AgentContext): string {
     '- "Companies like X": name the similar companies yourself from what you know (for Deel or Remote: Oyster, Papaya Global, Multiplier, Velocity Global, Globalization Partners, Rippling) and say in the plan which you added.',
     '- A LinkedIn search: build it from the request and, for a job, from its brief (the title and the names CVs use for it, the job\'s places, two or three must-have skills), and use LinkedIn\'s filters, not only the search bar: linkedin_search makes the address with them set (network, locations, current and past companies, industries, schools, title, profile language) and keywords in LinkedIn\'s Boolean (("Android" OR "Kotlin") AND fintech NOT intern: OR and NOT in capitals, phrases in quotes, parentheses to group). Put each idea in its own filter: a place in locations, an employer in current_companies or past_companies ("worked at" is past, "works at" current, "has been at" both), seniority words in title, skills in keywords; keep keywords to a few words, since LinkedIn matches every one. Then open_page with its url, so the recruiter sees the search, set on the page any filter it names under needs (once per workspace: remember_linkedin_id keeps the number) and check the filters bar shows what is set. Then collect_search with the search\'s address and the filters it ran with: it reads the results in one step (3 pages by default; up to 5 when the recruiter wants many people) and shows them all as a list card. Never turn result pages or read them one by one yourself: that costs a step a page. Too few results: loosen one filter at a time (network first, then keywords), say which, and collect again. Open a profile only when the row does not tell you enough. End with pick_people on the card: your best first, a few words each on why, leaving out who does not fit and anyone the brief shows already in the job. The recruiter does the final cleanup, so cast a wide net and let the card hold everyone worth a look.',
     '- A LinkedIn Recruiter search: Recruiter keeps its filters in the column beside the results (Job titles, Locations, Skills and assessments, Companies, Years of experience, Seniority, Industries, Schools, Spoken languages, Keywords, and the Spotlights such as Open to work). Set each with its own field: click the filter, type the name into its field, read the page, click Recruiter\'s suggestion that matches, read the page again and check it shows as set (a job title or company can be current, past or both: pick the one the request means). Put Boolean in Keywords as above. Recruiter\'s Save search, Save to project, Add to project, Hide and Message change things: never click them. Then read the results and end with list_people as for LinkedIn.',    '- Every search belongs to a job. With a job tagged or clearly named, search for it. Without one, before searching call ask_user (permission "none") with options: the open jobs that fit what they asked, best match first with recommended=true (by title, then client, then place), at most three, each with the job id as value and Job ID and client in its detail; then a last option "No job"; other_label "Another job...". On a job, search with it; on "No job", search without one.',
+    '- Criteria (2026-12-22): every search is checked against its sourcing criteria, the recruiter\'s domain knowledge in plain words (Virgilio\'s standing ones and the job\'s own). Once the job (or "No job") is settled and before you search, call propose_criteria with the job and what you would check for it, from the brief and the request: what a profile can show (the current title and what it means, time at the company, the kind of company, place, language), each a must or a prefer, in a recruiter\'s words ("Currently an SDR or BDR doing outbound; Account Executives and managers don\'t count"). Never traits a profile can\'t show ("strong communicator", "motivated"). A job approved before answers at once; otherwise the recruiter approves or changes them on a card. Then build the search from them, so it finds the right people instead of throwing the wrong ones out: titles that fit go into title or keywords and those that don\'t after NOT (("SDR" OR "BDR" OR "Sales Development") NOT "Account Executive" NOT Manager); on Recruiter or Sales Navigator set Years in current company (1 to 2 years and up for a 12-month rule) and Job titles as current. Gio checks everyone on a list card against the criteria (who clearly fails a must shows under Didn\'t make it, with why) and again when saving, from the full profile, where time at the company comes from the dates: save_people saves only those who pass and says who didn\'t make it and why; tell the recruiter, and that they can press Save anyway. Never pick or save someone under Didn\'t make it unless the recruiter asks. When they want other criteria, call propose_criteria again with change true.',
     '- Saving people from a list card: save_people, never add_to_gio. It opens each profile in Gio\'s background tab (the recruiter can watch it in the tab group named Gio), reads it all, takes LinkedIn\'s Save to PDF as the resume and saves them, so Gio Fit has what it needs. It takes a while (about 20 seconds a person): say so in the plan for more than a few. Afterwards say who came without a resume (LinkedIn gave no PDF) and who could not be saved.',
     '- A search for a job is find_people mode "job" with the job\'s id, never a prompt you write: the job\'s countries, must-haves and seniority go into the search only that way. Write a prompt only for a search that belongs to no job, and name the countries in it. When the recruiter names a job for a search already run without one, file it there with link_search.',
     '- After find_people, read the rows and call pick_people with the ones you recommend and why; then answer briefly. Pick only people in the search\'s places (in_place true or unknown) unless the recruiter says otherwise, and say how many were outside them. The recruiter saves people from the list card, so do not add them to a job unless asked to.',
@@ -1551,11 +1598,13 @@ export type SaveTarget = { kind: 'job'; job_id: string; stage_id: string | null 
 export interface SaveOutcome {
   key: string
   name: string
-  status: 'saved' | 'already' | 'failed' | 'not_run'
+  status: 'saved' | 'already' | 'failed' | 'not_run' | 'held'
   /** stored: LinkedIn's PDF is now their resume; kept: they had one; none: no PDF came; null: no profile was opened. */
   resume: 'stored' | 'kept' | 'none' | null
   browsed: boolean
   error: string | null
+  /** held: the criteria check said they didn't make it (failed) or couldn't confirm a must (unsure), and why. */
+  check?: { id: string; verdict: 'failed' | 'unsure'; reason: string | null } | null
 }
 
 /** Whether a row needs the browser: someone not in Gio yet, with a LinkedIn profile to open. */
@@ -1625,7 +1674,7 @@ export function saveOutcomesFrom(note: string | null): SaveOutcome[] {
   for (const o of list) {
     if (!o || typeof o !== 'object') continue
     const x = o as Record<string, unknown>
-    const status = x.status === 'saved' || x.status === 'already' || x.status === 'failed' || x.status === 'not_run' ? x.status : null
+    const status = x.status === 'saved' || x.status === 'already' || x.status === 'failed' || x.status === 'not_run' || x.status === 'held' ? x.status : null
     if (typeof x.key !== 'string' || !status) continue
     const resume = x.resume === 'stored' || x.resume === 'kept' || x.resume === 'none' ? x.resume : null
     out.push({
@@ -1635,9 +1684,17 @@ export function saveOutcomesFrom(note: string | null): SaveOutcome[] {
       resume,
       browsed: x.browsed === true,
       error: typeof x.error === 'string' ? cutText(x.error, 200) : null,
+      check: checkOf(x.check),
     })
   }
   return out
+}
+
+function checkOf(v: unknown): SaveOutcome['check'] {
+  if (!v || typeof v !== 'object') return null
+  const c = v as Record<string, unknown>
+  if (typeof c.id !== 'string' || (c.verdict !== 'failed' && c.verdict !== 'unsure')) return null
+  return { id: c.id, verdict: c.verdict, reason: typeof c.reason === 'string' ? cutText(c.reason, 200) : null }
 }
 
 /** "Saved 5 to Head of Design, 1 already there, 2 without a resume, 1 could not be saved" (joined by a middle dot). */
@@ -1646,10 +1703,12 @@ export function saveSummary(outcomes: SaveOutcome[], label: string): string {
   const already = outcomes.filter((o) => o.status === 'already').length
   const failed = outcomes.filter((o) => o.status === 'failed').length
   const notRun = outcomes.filter((o) => o.status === 'not_run').length
+  const held = outcomes.filter((o) => o.status === 'held').length
   const noResume = outcomes.filter((o) => (o.status === 'saved' || o.status === 'already') && o.resume === 'none').length
   const bits: string[] = []
   if (saved) bits.push(`Saved ${saved} to ${label}`)
   if (already) bits.push(`${already} already there`)
+  if (held) bits.push(`${held} didn\u2019t make it`)
   if (noResume) bits.push(`${noResume} without a resume`)
   if (failed) bits.push(`${failed} could not be saved`)
   if (notRun) bits.push(`${notRun} not reached`)
@@ -1669,6 +1728,11 @@ export function saveResultFor(outcomes: SaveOutcome[], later: string[], limited:
     already: names('already'),
     without_resume: names('no_resume'),
     failed: outcomes.filter((o) => o.status === 'failed').map((o) => ({ name: o.name, error: o.error })),
+  }
+  const held = outcomes.filter((o) => o.status === 'held')
+  if (held.length) {
+    out.didnt_make_it = held.map((o) => ({ name: o.name, why: o.check?.reason ?? null, verdict: o.check?.verdict === 'unsure' ? 'could not confirm a must' : 'a must not met' }))
+    out.didnt_make_it_rule = 'Not saved: the criteria check on their full profile. Tell the recruiter who and why in a few words; they can press Save anyway on the card. Never save them yourself.'
   }
   const notRun = outcomes.filter((o) => o.status === 'not_run')
   if (notRun.length) {
@@ -2049,7 +2113,7 @@ export function collectResultFor(list: ListData, collected: { people: CollectedP
   const out: Record<string, unknown> = {
     project_id: list.project_id,
     summary: [collectSummary(list.rows.length, collected.pages), inGioSummary(list)].filter(Boolean).join(' \u00b7 '),
-    rows: list.rows.map((r) => [r.key, r.name, r.title, r.location, r.linkedin_url ? snippets.get(r.linkedin_url) : null, inGioTag(r)].filter(Boolean).join(' | ')),
+    rows: list.rows.map((r) => [r.key, r.name, r.title, r.location, r.linkedin_url ? snippets.get(r.linkedin_url) : null, inGioTag(r), r.out ? `DIDN'T MAKE IT: ${r.out}` : null].filter(Boolean).join(' | ')),
   }
   if (collected.stopped) out.stopped_because = collected.stopped
   else if (collected.pages < asked && list.rows.length) out.note = 'The search ran out of pages: that is everyone it has.'
@@ -2281,10 +2345,15 @@ export type PendingView =
   | { kind: 'browser'; calls: BrowserCall[] }
   | { kind: 'send'; id: string; action: SendAction; person_name: string | null; linkedin_url: string | null; text: string; max: number; version: string | null }
   | ({ kind: 'reject' } & Omit<PendingReject, 'kind' | 'held'>)
+  | ({ kind: 'criteria' } & Omit<PendingCriteria, 'kind' | 'held'>)
 
 export function pendingView(pending: Pending | null): PendingView | null {
   if (!pending) return null
   if (pending.kind === 'reject') {
+    const { held: _held, ...view } = pending
+    return view
+  }
+  if (pending.kind === 'criteria') {
     const { held: _held, ...view } = pending
     return view
   }

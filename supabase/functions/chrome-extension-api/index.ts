@@ -31,6 +31,7 @@ import { findExistingCandidate } from "../_shared/matchCandidate.ts";
 import { applyCandidateUpdate } from "../_shared/candidateUpdate.ts";
 import { openaiFetch } from "../_shared/openaiFetch.ts";
 import { AI_MODELS } from "../_shared/aiModels.ts";
+import { appliedFromRows, approvedCriteria, criteriaKey, criteriaRowsFrom, personKey, reasonOf, type CriterionCheck } from "../_shared/sourcingChecks.ts";
 import {
   PERSON_SYSTEM_PROMPT, PERSON_TOOL, candidateFieldsFrom, normalizeLinkedinUrl,
   shapePerson, trimPageText, workRowsFrom, type LinkedinPerson,
@@ -401,6 +402,8 @@ async function handleAdd(ctx: Ctx, body: Json) {
   if (toJob && typeof target.job_id !== 'string') throw new Refusal('Pick a job.', 400, 'BAD_REQUEST');
   const job = toJob ? await visibleJob(ctx, target.job_id as string) : null;
   if (job && job.tenant_id && job.tenant_id !== ctx.tenantId) throw new Refusal('This job belongs to another workspace.', 403, 'NOT_ALLOWED');
+  // Gio's saves pass the search's criteria first (2026-12-22).
+  const checkId = await criteriaGate(ctx, body, job ? job.id : null, fromId ? personKey(null, fromId) : personKey(person.linkedin_url, null));
 
   // Same person already in Gio? (find_candidate_matches, the one rule.)
   const match = fromId
@@ -533,8 +536,46 @@ async function handleAdd(ctx: Ctx, body: Json) {
   }
 
   if (resume === 'stored') startReread(candidateId);
+  if (checkId) {
+    const { error } = await admin.from('sourcing_checks').update({ candidate_id: candidateId }).eq('id', checkId);
+    if (error) console.warn('[chrome-extension-api] check candidate link failed:', error.message);
+  }
   const candidate = await candidateView(ctx, candidateId);
   return { candidate_id: candidateId, candidate_action: candidateAction, association, candidate, resume };
+}
+
+/**
+ * Gio's saves (criteria phase 2, 2026-12-22): a save from a Gio Helper conversation (run_id) to a
+ * search that has criteria needs a check of this person that passed, or the recruiter's Save
+ * anyway (override, stamped here). The criteria are the ones approved in the conversation, else
+ * what applies to the job in Gio. An Add without a conversation (the profile panel's own button)
+ * is a person deciding and has no gate. Answers the check's id, or null when none was needed.
+ */
+async function criteriaGate(ctx: Ctx, body: Json, jobId: string | null, key: string | null): Promise<string | null> {
+  const runId = typeof body.run_id === 'string' && body.run_id ? body.run_id : null;
+  if (!runId) return null;
+  const { data: run } = await admin.from('helper_runs').select('id, user_id, context').eq('id', runId).maybeSingle();
+  if (!run || (run as Json).user_id !== ctx.caller.userId) throw new Refusal('This conversation is not one of yours.', 404, 'NOT_FOUND');
+  let criteria = approvedCriteria(((run as Json).context ?? {}) as Json, criteriaKey(jobId));
+  if (!criteria) {
+    const { data, error } = await ctx.user.rpc('sourcing_criteria_for', { p_job: jobId });
+    criteria = error ? [] : appliedFromRows(criteriaRowsFrom(data));
+  }
+  if (!criteria.length) return null;
+  const checkId = typeof body.check_id === 'string' && body.check_id ? body.check_id : null;
+  if (!checkId || !key) throw new Refusal('Gio checks everyone against the search\u2019s criteria before saving them. Save from Gio\u2019s list again.', 409, 'NOT_CHECKED');
+  const { data: found } = await admin.from('sourcing_checks').select('id, run_id, user_id, person_key, verdict, checks, override').eq('id', checkId).maybeSingle();
+  const check = found as { id: string; run_id: string; user_id: string; person_key: string; verdict: string; checks: CriterionCheck[]; override: boolean } | null;
+  if (!check || check.run_id !== runId || check.user_id !== ctx.caller.userId || check.person_key !== key) {
+    throw new Refusal('That check was for someone else. Save from Gio\u2019s list again.', 409, 'NOT_CHECKED');
+  }
+  if (check.verdict === 'passed' || check.override) return check.id;
+  if (body.override === true) {
+    const { error } = await admin.from('sourcing_checks').update({ override: true, overridden_by: ctx.caller.userId, overridden_at: new Date().toISOString() }).eq('id', check.id);
+    if (error) throw new Refusal('Gio couldn\u2019t record the Save anyway. Try again.', 500, 'FAILED');
+    return check.id;
+  }
+  throw new Refusal(reasonOf(Array.isArray(check.checks) ? check.checks : []) ?? 'Didn\u2019t make it on the search\u2019s criteria.', 409, 'DIDNT_MAKE_IT');
 }
 
 // ---------- resume ----------

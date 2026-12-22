@@ -102,14 +102,14 @@ describe('tools', () => {
     // Strict tools: at most 24 optional parameters in all, nested ones counted, or the request is refused (2026-12-18).
     const strictOptional = AGENT_TOOLS.filter((t) => t.strict).reduce((n, t) => n + optionalParams(t.input_schema), 0)
     expect(strictOptional).toBeLessThanOrEqual(STRICT_OPTIONAL_MAX)
-    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search', 'move_candidates', 'reject_candidates', 'restore_candidate', 'add_comment', 'add_tag'])
+    expect(AGENT_TOOLS.filter((t) => !t.strict).map((t) => t.name)).toEqual(['lookup_person', 'list_people', 'propose_criteria', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search', 'move_candidates', 'reject_candidates', 'restore_candidate', 'add_comment', 'add_tag'])
     expect(optionalParams({ type: 'object', properties: { a: { type: 'string' }, b: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' } }, required: [] } } }, required: ['b'] })).toBe(2)
     // A nullable parameter (type ['string', 'null']) is a union; past 16 of them the request is refused (2026-12-18).
     const unions = JSON.stringify(AGENT_TOOLS).match(/"type":\[/g) ?? []
     expect(unions.length).toBe(0)
     expect(JSON.stringify(AGENT_TOOLS)).not.toContain('anyOf')
     expect(AGENT_TOOLS.map((t) => t.name)).toEqual([
-      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'share_plan', 'link_search', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
+      'lookup_person', 'list_open_jobs', 'job_brief', 'job_stages', 'read_gio_fit', 'add_to_gio', 'find_people', 'pick_people', 'find_contact_details', 'ask_user', 'list_people', 'propose_criteria', 'share_plan', 'link_search', 'continue_search', 'linkedin_search', 'remember_linkedin_id', 'save_people', 'collect_search',
       'open_page', 'read_page', 'click', 'type_text', 'scroll', 'send_connection', 'send_message',
       'move_candidates', 'reject_candidates', 'restore_candidate', 'add_comment', 'add_tag',
     ])
