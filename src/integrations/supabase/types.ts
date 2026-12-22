@@ -10994,6 +10994,72 @@ export type Database = {
           },
         ]
       }
+      sourcing_checks: {
+        Row: {
+          candidate_id: string | null
+          checks: NonNullable<Json>
+          created_at: string
+          facts: NonNullable<Json>
+          id: string
+          job_id: string | null
+          linkedin_url: string | null
+          name: string | null
+          overridden_at: string | null
+          overridden_by: string | null
+          override: boolean
+          person_key: string
+          run_id: string
+          tenant_id: string
+          user_id: string
+          verdict: string
+        }
+        ComputedFields: never
+        Insert: {
+          candidate_id?: string | null
+          checks?: NonNullable<Json>
+          created_at?: string
+          facts?: NonNullable<Json>
+          id?: string
+          job_id?: string | null
+          linkedin_url?: string | null
+          name?: string | null
+          overridden_at?: string | null
+          overridden_by?: string | null
+          override?: boolean
+          person_key: string
+          run_id: string
+          tenant_id: string
+          user_id: string
+          verdict: string
+        }
+        Update: {
+          candidate_id?: string | null
+          checks?: NonNullable<Json>
+          created_at?: string
+          facts?: NonNullable<Json>
+          id?: string
+          job_id?: string | null
+          linkedin_url?: string | null
+          name?: string | null
+          overridden_at?: string | null
+          overridden_by?: string | null
+          override?: boolean
+          person_key?: string
+          run_id?: string
+          tenant_id?: string
+          user_id?: string
+          verdict?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sourcing_checks_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sourcing_credits_usage: {
         Row: {
           billing_cycle_start: string
@@ -15426,6 +15492,10 @@ export type Database = {
       soft_delete_record: {
         Args: { record_id: string; table_name: string }
         Returns: Json
+      }
+      sourcing_checks_can_read: {
+        Args: { p_job: string; p_tenant: string; p_user: string }
+        Returns: boolean
       }
       sourcing_criteria_can_edit: {
         Args: { p_job: string; p_tenant: string }
