@@ -80,6 +80,8 @@ import { DeleteJobDialog } from '@/components/jobs/DeleteJobDialog'
 import { archiveJob, closeJob } from '@/components/jobs/jobStatusActions'
 import { useScrollMemory } from '@/lib/scrollMemory'
 import { FitQueueProvider } from '@/lib/fitQueueStatus'
+import { usePipelineSort, usePipelineLastActivity } from '@/hooks/usePipelineSort'
+import { PipelineSortMenu } from '@/components/jobs/PipelineSortMenu'
 
 
 export default function JobDetail() {
@@ -428,6 +430,13 @@ export default function JobDetail() {
 
   // Inner tabs for Pipeline section
   const [pipelineSectionTab, setPipelineSectionTab] = useState<'suggested' | 'application' | 'recruiting' | 'offers' | 'hired' | 'rejected'>('recruiting')
+  // The pipeline's Sort for the tab on screen (remembered per tab in this browser, `?sort=` in the address).
+  const { sortKey: pipelineSort, setSortKey: setPipelineSort, options: pipelineSortOptions } =
+    usePipelineSort(pipelineSectionTab, activeTab === 'pipeline')
+  const { data: pipelineLastActivity } = usePipelineLastActivity(id, pipelineSort === 'activity')
+  const pipelineSortMenu = pipelineSort ? (
+    <PipelineSortMenu value={pipelineSort} options={pipelineSortOptions} onChange={setPipelineSort} />
+  ) : undefined
 
   // Deep link: /jobs/:id?tab=pipeline&section=suggested lands on Pipeline > Suggested.
   useEffect(() => {
@@ -1381,6 +1390,7 @@ export default function JobDetail() {
                         onViewChange={setPipelineView}
                         showViewToggle
                         busy={pipelineRefreshing}
+                        sort={pipelineSortMenu}
                       />
                     </div>
                     <ClientViewStrip jobId={id!} />
@@ -1421,6 +1431,8 @@ export default function JobDetail() {
                                 : { kind: 'create', onClick: () => setShowCreatePostingSheet(true) }
                           }
                           onRefreshingChange={setPipelineRefreshing}
+                          sortKey={pipelineSort ?? 'recommended'}
+                          lastActivity={pipelineLastActivity}
                         />
                       </div>
                       <SelectionBar
@@ -1491,6 +1503,9 @@ export default function JobDetail() {
                     onSearchChange={setPipelineSearch}
                     selectedIds={selectedCandidateIds}
                     onSelectedIdsChange={setSelectedCandidateIds}
+                    sortKey={pipelineSort}
+                    sortMenu={pipelineSortMenu}
+                    lastActivity={pipelineLastActivity}
                     handlers={{
                       ...sectionHandlers,
                       bulkMenu: jobBulkMenu({

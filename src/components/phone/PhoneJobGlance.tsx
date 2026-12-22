@@ -9,6 +9,10 @@ import { pipelineSectionOf, saveCandidateNavOrder } from '@/lib/candidateNavOrde
 import { AgendaRow } from './PhoneAgenda'
 import { Initials, PhoneCard, PhoneEmpty, PhonePage, PhoneRow, PhoneSection, PhoneSkeletonRows, Pill } from './PhoneUI'
 import { JobCode } from '@/components/jobs/JobCode'
+import { PipelineSortMenu } from '@/components/jobs/PipelineSortMenu'
+import { usePipelineCandidateStatuses } from '@/hooks/usePipelineCandidateStatuses'
+import { usePipelineLastActivity, usePipelineSort } from '@/hooks/usePipelineSort'
+import { ms, recommendedOrder, sortBy } from '@/lib/pipelineSort'
 
 /**
  * A job at a glance on a phone (2026-10-12): the job, how many people sit
@@ -21,6 +25,8 @@ interface PersonRow {
   id: string
   status: string | null
   entered_stage_at: string | null
+  created_at: string
+  ai_fit_score: number | null
   candidate_id: string
   current_stage_id: string | null
   candidates: { id: string; candidate_name: string | null; current_job_title: string | null; company_current: string | null } | null
@@ -67,7 +73,7 @@ export default function PhoneJobGlance() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('job_candidate_associations')
-        .select('id, status, entered_stage_at, candidate_id, current_stage_id, candidates(id, candidate_name, current_job_title, company_current)')
+        .select('id, status, entered_stage_at, created_at, ai_fit_score, candidate_id, current_stage_id, candidates(id, candidate_name, current_job_title, company_current)')
         .eq('job_id', jobId)
         .in('status', ['active', 'offer'])
       if (error) throw error
@@ -77,15 +83,32 @@ export default function PhoneJobGlance() {
   const { bookings } = useScheduledBookings('upcoming', permissions)
   const upcoming = useMemo(() => (bookings ?? []).filter(b => b.job_id === jobId && b.status !== 'cancelled').slice(0, 3), [bookings, jobId])
 
+  // The desktop board's Sort, inside each stage: Recommended (what needs you first) unless
+  // this browser chose another for Recruiting.
+  const { sortKey, setSortKey, options: sortOptions } = usePipelineSort('recruiting', true)
+  const sort = sortKey ?? 'recommended'
+  const { data: lastActivity } = usePipelineLastActivity(jobId, sort === 'activity')
+  const peopleList = useMemo(() => people.data ?? [], [people.data])
+  const { statusMap } = usePipelineCandidateStatuses(jobId, peopleList)
   const byStage = useMemo(() => {
     const list = stages.data ?? []
-    const rows = people.data ?? []
+    const recommended = recommendedOrder<PersonRow>(statusMap)
     return list.map(s => ({
       stage: s,
-      people: rows.filter(p => p.current_stage_id === s.id)
-        .sort((a, b) => (a.entered_stage_at ?? '').localeCompare(b.entered_stage_at ?? '')),
+      people: sortBy(
+        peopleList.filter(p => p.current_stage_id === s.id),
+        sort,
+        (p) => ({
+          name: p.candidates?.candidate_name || '',
+          fit: p.ai_fit_score,
+          addedAt: ms(p.created_at),
+          stageAt: ms(p.entered_stage_at || p.created_at),
+          activityAt: lastActivity?.[p.candidate_id] ?? null,
+        }),
+        recommended,
+      ),
     }))
-  }, [stages.data, people.data])
+  }, [stages.data, peopleList, statusMap, sort, lastActivity])
   const total = people.data?.length ?? 0
 
   // Opening someone saves the group they're in (Application review, Recruiting or Offers)
@@ -163,7 +186,11 @@ export default function PhoneJobGlance() {
         </PhoneSection>
       )}
 
-      <PhoneSection label="Pipeline" count={people.isLoading ? null : total}>
+      <PhoneSection
+        label="Pipeline"
+        count={people.isLoading ? null : total}
+        action={total > 1 ? <PipelineSortMenu value={sort} options={sortOptions} onChange={setSortKey} align="end" /> : undefined}
+      >
         {people.isLoading ? <PhoneCard><PhoneSkeletonRows rows={3} /></PhoneCard> : total === 0 ? (
           <PhoneCard><PhoneEmpty>No one in this pipeline yet.</PhoneEmpty></PhoneCard>
         ) : (

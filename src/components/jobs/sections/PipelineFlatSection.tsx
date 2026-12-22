@@ -6,44 +6,16 @@ import { PipelineSectionTable } from './PipelineSectionTable'
 import { getSectionConfig, type PSHandlers, type PSSection } from './pipelineSectionConfigs'
 import { usePipelineSectionRows } from './usePipelineSectionRows'
 import { saveCandidateNavOrder } from '@/lib/candidateNavOrder'
-import { ArrowUpDown, Check } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { defaultSort, ms, sortBy, type PipelineSortKey } from '@/lib/pipelineSort'
 import type { PSRowData } from './pipelineSectionConfigs'
 
-type SortKey = 'date_desc' | 'date_asc' | 'name_asc' | 'name_desc' | 'score_desc' | 'score_asc' | 'reason' | 'owner'
-const SORTS: { key: SortKey; label: string }[] = [
-  { key: 'date_desc', label: 'Newest rejected' },
-  { key: 'date_asc', label: 'Oldest rejected' },
-  { key: 'name_asc', label: 'Name A–Z' },
-  { key: 'name_desc', label: 'Name Z–A' },
-  { key: 'score_desc', label: 'Highest match' },
-  { key: 'score_asc', label: 'Lowest match' },
-  { key: 'reason', label: 'Reason A–Z' },
-  { key: 'owner', label: 'Decided by A–Z' },
-]
-const t = (v?: string | null) => (v ? new Date(v).getTime() : 0)
-const str = (a?: string | null, b?: string | null) => {
-  if (!a && !b) return 0
-  if (!a) return 1
-  if (!b) return -1
-  return a.localeCompare(b)
-}
-function sortRows(rows: PSRowData[], k: SortKey) {
-  const r = [...rows]
-  r.sort((a, b) => {
-    switch (k) {
-      case 'date_desc': return t(b.rejectedAt) - t(a.rejectedAt)
-      case 'date_asc': return t(a.rejectedAt) - t(b.rejectedAt)
-      case 'name_asc': return a.name.localeCompare(b.name)
-      case 'name_desc': return b.name.localeCompare(a.name)
-      case 'score_desc': return (b.score ?? -1) - (a.score ?? -1)
-      case 'score_asc': return (a.score ?? 999) - (b.score ?? 999)
-      case 'reason': return str(a.status?.label, b.status?.label)
-      case 'owner': return str(a.ownerName, b.ownerName)
-    }
-  })
-  return r
+/** What the Sort reads from a candidate's place in the job. */
+interface SortAssoc {
+  candidate_id: string
+  created_at?: string | null
+  entered_stage_at?: string | null
+  offered_at?: string | null
+  hired_at?: string | null
 }
 
 /**
@@ -67,6 +39,9 @@ export function PipelineFlatSection({
   selectedIds,
   onSelectedIdsChange,
   handlers,
+  sortKey,
+  sortMenu,
+  lastActivity,
 }: {
   jobId: string
   section: PSSection
@@ -85,11 +60,37 @@ export function PipelineFlatSection({
   selectedIds: string[]
   onSelectedIdsChange: (next: string[]) => void
   handlers: PSHandlers
+  /** The toolbar's Sort for this tab (the tab's own default when absent). */
+  sortKey?: PipelineSortKey | null
+  sortMenu?: React.ReactNode
+  /** Latest activity per candidate id (ms), for the "Latest activity" sort. */
+  lastActivity?: Record<string, number>
 }) {
   const baseRows = usePipelineSectionRows({ jobId, section, candidates, associations, stageMap })
-  const [sortKey, setSortKey] = React.useState<SortKey>('date_desc')
-  const sortable = section === 'rejected'
-  const rows = React.useMemo(() => (sortable ? sortRows(baseRows, sortKey) : baseRows), [baseRows, sortKey, sortable])
+  const assocByCandidate = React.useMemo(
+    () => new Map((associations || []).map((a: SortAssoc) => [a.candidate_id, a])),
+    [associations],
+  )
+  // The rows in the toolbar's Sort; a tie keeps the order they came in.
+  const key = sortKey ?? defaultSort(section)
+  const rows = React.useMemo(
+    () =>
+      sortBy(baseRows, key, (r) => {
+        const a: Partial<SortAssoc> = assocByCandidate.get(r.id) ?? {}
+        return {
+          name: r.name,
+          fit: r.score ?? null,
+          addedAt: ms(a.created_at),
+          activityAt: lastActivity?.[r.id] ?? null,
+          offeredAt: ms(r.offerSentAt || a.offered_at || a.entered_stage_at),
+          hiredAt: ms(a.hired_at || a.entered_stage_at),
+          rejectedAt: ms(r.rejectedAt),
+          reason: r.status?.label ?? null,
+          owner: r.ownerName ?? null,
+        }
+      }),
+    [baseRows, key, assocByCandidate, lastActivity],
+  )
   // Every way into a profile from this list (the row, Open offer, Open profile, Email candidate,
   // Move to job) first saves the list as shown, so the profile's ‹ › walk it and stop at its ends.
   const listHandlers = React.useMemo<PSHandlers>(() => {
@@ -121,25 +122,7 @@ export function PipelineFlatSection({
           search={search}
           onSearchChange={onSearchChange}
           showViewToggle={false}
-          sort={
-            sortable ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="secondary" size="sm" icon={ArrowUpDown} dropdown>
-                    Sort: {SORTS.find((x) => x.key === sortKey)?.label}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" sideOffset={8} className="w-[200px]">
-                  {SORTS.map((o) => (
-                    <DropdownMenuItem key={o.key} onSelect={() => setSortKey(o.key)}>
-                      <span className="flex-1">{o.label}</span>
-                      {o.key === sortKey && <Check className="h-3.5 w-3.5" />}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : undefined
-          }
+          sort={sortMenu}
           primary={
             cfg.primary ? (
               <button
