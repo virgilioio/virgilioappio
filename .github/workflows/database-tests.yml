@@ -2,13 +2,13 @@ name: Database Tests
 
 on:
   push:
-    branches: [ main, develop, claude/focused-clarke-4shr38 ]
+    branches: [ main, develop ]
     paths:
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
       - '.github/workflows/database-tests.yml'
   pull_request:
-    branches: [ main, develop, claude/focused-clarke-4shr38 ]
+    branches: [ main, develop ]
     paths:
       - 'supabase/migrations/**'
       - 'supabase/tests/**'
