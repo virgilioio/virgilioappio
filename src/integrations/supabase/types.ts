@@ -14623,6 +14623,13 @@ export type Database = {
       os_today: { Args: Record<PropertyKey, never>; Returns: string }
       person_name_key: { Args: { p: string }; Returns: string }
       person_names_match: { Args: { a: string; b: string }; Returns: boolean }
+      pipeline_last_activity: {
+        Args: { p_job_id: string }
+        Returns: {
+          candidate_id: string
+          last_activity_at: string
+        }[]
+      }
       platform_remove_workspace: {
         Args: { p_actor: string; p_apply?: boolean; p_tenant_id: string }
         Returns: Json

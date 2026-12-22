@@ -47,6 +47,8 @@ export interface PSRowData {
   days?: number | null
   source?: string | null
   offerLabel?: string | null
+  /** When the offer went out (the Offers tab's sort reads it). */
+  offerSentAt?: string | null
   acceptedLabel?: string | null
   startDateLabel?: string | null
   reachedLabel?: string | null

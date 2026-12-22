@@ -35,6 +35,7 @@ import { supabase } from '@/integrations/supabase/client'
 import { usePipelineCandidateStatuses } from '@/hooks/usePipelineCandidateStatuses'
 import { cn } from '@/lib/utils'
 import { matchesPipelineFilters, type PipelineFilter } from './pipelineFilters'
+import { ms, recommendedOrder, sortBy, type PipelineSortKey } from '@/lib/pipelineSort'
 import { stageColor, daysInStage } from './pipelineVisuals'
 import { PipelineListView, type PipelineListGroup } from './PipelineListView'
 import { Loadable } from '@/components/ui/loadable'
@@ -78,6 +79,14 @@ interface PipelineOverviewProps {
    * selected cards the same way a drag does (optimistic, FLIP, revert with Retry).
    */
   bulkRef?: React.MutableRefObject<PipelineBulkHandle | null>
+  /**
+   * The toolbar's Sort, applied inside each stage (stages keep the plan's order). Recommended
+   * (the default) is the board's own: what needs you first, then the longest waiting; any
+   * other sort falls back to it on a tie. Board, list and the profile's ‹ › all follow it.
+   */
+  sortKey?: PipelineSortKey
+  /** Latest activity per candidate id (ms), for the "Latest activity" sort. */
+  lastActivity?: Record<string, number>
 }
 
 export interface PipelineBulkHandle {
@@ -247,7 +256,7 @@ function PipelineSkeleton({ view }: { view: 'board' | 'list' }) {
 }
 
 
-export function PipelineOverview({ jobId, showHeader = true, externalScroll = false, viewMode: controlledView, onViewModeChange, selectionMode: controlledSelectionMode, onSelectionModeChange, onSelectedIdsChange, refreshToken, onStageChanged, includeApplicationReview = false, onCandidateClick, searchTerm, filters: pipelineFilters, onAddCandidateClick, onOpenStageSettings, onClearFilters, postingAction, onRefreshingChange, bulkRef }: PipelineOverviewProps) {
+export function PipelineOverview({ jobId, showHeader = true, externalScroll = false, viewMode: controlledView, onViewModeChange, selectionMode: controlledSelectionMode, onSelectionModeChange, onSelectedIdsChange, refreshToken, onStageChanged, includeApplicationReview = false, onCandidateClick, searchTerm, filters: pipelineFilters, onAddCandidateClick, onOpenStageSettings, onClearFilters, postingAction, onRefreshingChange, bulkRef, sortKey = 'recommended', lastActivity }: PipelineOverviewProps) {
   const { loadHiringPlanInstances, isLoadingPlan } = useJobHiringPlan()
   const { fetchAssociationsForJob, moveAssociationToStage, updateAssociationStatus } = usePipelineActions()
 
@@ -773,18 +782,8 @@ export function PipelineOverview({ jobId, showHeader = true, externalScroll = fa
     return { label: `${diffW}w`, variant: hasRecentActivity ? 'warning' as const : 'destructive' as const }
   }, [statusMap])
 
-  const sortByStatusPriority = useCallback((a: PipelineAssociation, b: PipelineAssociation) => {
-    const statusA = statusMap.get(a.id) ?? { priority: 5, sortTime: new Date(a.entered_stage_at || a.created_at).getTime() }
-    const statusB = statusMap.get(b.id) ?? { priority: 5, sortTime: new Date(b.entered_stage_at || b.created_at).getTime() }
-    
-    // Primary: Sort by status priority (1 = highest priority = first)
-    if (statusA.priority !== statusB.priority) {
-      return statusA.priority - statusB.priority
-    }
-    
-    // Secondary: Sort by time (ascending = oldest/soonest first)
-    return statusA.sortTime - statusB.sortTime
-  }, [statusMap])
+  // Recommended: what needs you first, then the longest waiting (src/lib/pipelineSort.ts).
+  const sortByStatusPriority = useMemo(() => recommendedOrder<PipelineAssociation>(statusMap), [statusMap])
 
   // Filter by favorite
   const filterByFavorite = useCallback((assoc: PipelineAssociation) => {
@@ -820,11 +819,22 @@ export function PipelineOverview({ jobId, showHeader = true, externalScroll = fa
   const sortedByStage = useMemo(() => {
     const result: Record<string, PipelineAssociation[]> = {}
     for (const opt of stageOptions) {
-      const arr = (byStage[opt.jhsId] || []).filter(filterByFavorite).filter(filterBySearchTerm).filter(filterByToolbar).slice().sort(sortByStatusPriority)
-      result[opt.jhsId] = arr
+      const arr = (byStage[opt.jhsId] || []).filter(filterByFavorite).filter(filterBySearchTerm).filter(filterByToolbar)
+      result[opt.jhsId] = sortBy(
+        arr,
+        sortKey,
+        (a) => ({
+          name: a.candidate_name || '',
+          fit: typeof a.ai_fit_score === 'number' ? a.ai_fit_score : null,
+          addedAt: ms(a.created_at),
+          stageAt: ms(a.entered_stage_at || a.created_at),
+          activityAt: lastActivity?.[a.candidate_id] ?? null,
+        }),
+        sortByStatusPriority,
+      )
     }
     return result
-  }, [byStage, stageOptions, sortByStatusPriority, filterByFavorite, filterBySearchTerm, filterByToolbar])
+  }, [byStage, stageOptions, sortByStatusPriority, filterByFavorite, filterBySearchTerm, filterByToolbar, sortKey, lastActivity])
 
 
   const allVisibleIds = useMemo(
@@ -916,7 +926,7 @@ export function PipelineOverview({ jobId, showHeader = true, externalScroll = fa
 
   const defaultOpenGroups = useMemo(() => groupedByStage.map(g => g.stageName), [groupedByStage])
 
-  // Board and list views draw the same order: stage by stage, status priority within a stage.
+  // Board and list views draw the same order: stage by stage, the Sort (Recommended: status priority) within a stage.
   const orderedCandidateIds = useMemo(
     () => stageOptions.flatMap((opt) => (sortedByStage[opt.jhsId] || []).map((a) => a.candidate_id)),
     [sortedByStage, stageOptions],

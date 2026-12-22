@@ -165,7 +165,8 @@ const handler = async (req: Request): Promise<Response> => {
     // Render the gio-branded member invite email (mirrors the candidate chat invite shell)
     const { renderMemberInviteEmail } = await import('../_shared/memberInviteEmail.ts');
     const rendered = renderMemberInviteEmail({
-      recipient_name: email.split('@')[0],
+      product: 'ats',
+      recipient_email: email,
       organization_name: organizationName,
       inviter_name: inviterDisplay,
       inviter_title: 'Team member',

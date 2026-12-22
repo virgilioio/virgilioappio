@@ -315,6 +315,7 @@ export function usePipelineSectionRows({
         return {
           ...base,
           days,
+          offerSentAt: sentAt ?? null,
           offerLabel: offerFigure(offer?.field_values),
           status,
           ownerName: owner?.name ?? null,
