@@ -638,6 +638,10 @@ export function ScheduleInterviewSheet({
   const [includeScorecardPrompt, setIncludeScorecardPrompt] = useState(true);
   const [autoRecord, setAutoRecord] = useState(true);
   const [reminder24h, setReminder24h] = useState(true);
+  // On by default: the candidate gets the confirmation email and calendar invite.
+  // Off, only the panel does (and a reschedule doesn't email them the cancellation).
+  const [sendToCandidate, setSendToCandidate] = useState(true);
+  const candidateFirst = candidateName.trim().split(/\s+/)[0] || 'the candidate';
 
   const { data: tenantMembers } = useCustomerMembers(organizationId);
 
@@ -1068,7 +1072,9 @@ export function ScheduleInterviewSheet({
         : selectedInterviewer?.profiles?.first_name || 'interviewer';
       toast({
         title: isReschedule ? 'Interview Rescheduled' : 'Interview Scheduled',
-        description: `Interview scheduled with ${successName} for ${stageName}.`,
+        description: sendToCandidate
+          ? `Interview scheduled with ${successName} for ${stageName}.`
+          : `Interview scheduled with ${successName} for ${stageName} · ${candidateFirst} wasn\u2019t sent an invite.`,
       });
 
       if (oldBookingId && selectedSlot) {
@@ -1076,6 +1082,7 @@ export function ScheduleInterviewSheet({
           const { error } = await supabase.functions.invoke('cancel-booking', {
             body: {
               booking_id: oldBookingId,
+              ...(sendToCandidate ? {} : { notify_candidate: false }),
               reason: `Rescheduled to ${zoneTime(selectedSlot.start, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}`,
             },
           });
@@ -1107,6 +1114,7 @@ export function ScheduleInterviewSheet({
       setFormatOption('video');
       setSiteAddress('');
       setGuestEmails([]);
+      setSendToCandidate(true);
       onOpenChange(false);
     },
     onError: (error: any) => {
@@ -1175,7 +1183,7 @@ export function ScheduleInterviewSheet({
       job_candidate_association_id: associationId,
       job_hiring_stage_id: jhsId,
       booked_by_user_id: user?.id,
-      send_invitation: true,
+      send_invitation: sendToCandidate,
       meeting_type_preference: meetingType,
       custom_meeting_location: meetingType === 'custom' ? customLocation : null,
       guest_emails: guestEmails.length > 0 ? guestEmails : undefined,
@@ -1193,6 +1201,7 @@ export function ScheduleInterviewSheet({
       setSiteAddress('');
       setGuestEmails([]);
       setInviteMessage('');
+      setSendToCandidate(true);
       prefilledFromRef.current = null;
     }
 
@@ -1208,7 +1217,9 @@ export function ScheduleInterviewSheet({
     : withUserId
     ? `ADD INTERVIEW · ${stageName}`
     : `PIPELINE · ${stageName}`;
-  const primaryLabel = isReschedule ? 'Send new invite' : 'Send invite';
+  const primaryLabel = !sendToCandidate
+    ? (isReschedule ? 'Reschedule interview' : 'Schedule interview')
+    : isReschedule ? 'Send new invite' : 'Send invite';
   const titleText = isReschedule ? 'Reschedule interview' : 'Schedule interview';
 
   return (
@@ -1689,6 +1700,15 @@ export function ScheduleInterviewSheet({
                     {(
                       [
                         {
+                          id: 'send-to-candidate',
+                          label: `Send the invite to ${candidateFirst}`,
+                          help: sendToCandidate
+                            ? `Confirmation email and calendar invite to ${candidateEmail.trim() || candidateFirst}.`
+                            : `Only the panel gets the invite. Tell ${candidateFirst} yourself.`,
+                          checked: sendToCandidate,
+                          onChange: setSendToCandidate,
+                        },
+                        {
                           id: 'scorecard',
                           label: 'Include scorecard prompt in invite',
                           help: 'Each panelist gets a link to fill out their scorecard right after.',
@@ -1725,7 +1745,7 @@ export function ScheduleInterviewSheet({
                           >
                             {row.label}
                           </Label>
-                          <p className="text-body-xs text-virgilio-muted mt-0.5">{row.help}</p>
+                          <p className="text-body-xs text-virgilio-muted mt-0.5 break-words">{row.help}</p>
                         </div>
                         <Switch
                           id={row.id}
@@ -1750,7 +1770,11 @@ export function ScheduleInterviewSheet({
           <div className="text-body-xs text-virgilio-muted hidden sm:flex items-center gap-1.5 min-w-0">
             <Users className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">
-              {meetingType === 'google_meet'
+              {!sendToCandidate
+                ? meetingType === 'google_meet'
+                  ? 'Sends a Google Meet invite to the panelists only'
+                  : 'Sends an invite with the custom location to the panelists only'
+                : meetingType === 'google_meet'
                 ? 'Sends a Google Meet invite to candidate + panelists'
                 : 'Sends an invite with the custom location'}
             </span>

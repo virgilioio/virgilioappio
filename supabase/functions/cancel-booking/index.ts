@@ -33,7 +33,11 @@ serve(async (req) => {
       }
     );
 
-    const { booking_id, reason } = await req.json();
+    const { booking_id, reason, notify_candidate } = await req.json();
+    // A reschedule made without telling the candidate (the Schedule sheet's
+    // "Send the invite to …" switch off) cancels the old time without emailing them
+    // either. Every other cancel tells the candidate, as before.
+    const tellCandidate = notify_candidate !== false;
 
     if (!booking_id) {
       return new Response(JSON.stringify({ error: 'booking_id is required' }), {
@@ -302,7 +306,7 @@ serve(async (req) => {
       footerNote: 'We apologize for any inconvenience this may cause.'
     });
 
-    await supabase.functions.invoke('send-user-email', {
+    if (tellCandidate) await supabase.functions.invoke('send-user-email', {
       body: {
         to: [booking.candidate_email],
         subject: `${Kind} Cancelled: ${interviewTitle}`,
