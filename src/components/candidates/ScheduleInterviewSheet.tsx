@@ -15,12 +15,9 @@ import {
   Layers,
   Mail,
   MapPin,
-  Paperclip,
   Phone,
-  Plus,
   Save,
   Send,
-  Sparkles,
   UserPlus,
   Users,
   Video,
@@ -29,6 +26,9 @@ import {
 import { startOfMonth, endOfMonth, parseISO, addDays } from 'date-fns';
 import { useBookingAvailability } from '@/hooks/useBookingAvailability';
 import { DayTimeGrid, type GridPanelist } from './DayTimeGrid';
+import { InvitationCard } from './InvitationCard';
+import { NEW_INVITATION, fileToBase64, withoutClash, type CandidateInvite, type InvitationDraft } from '@/lib/interviewInvite';
+import { useUserProfile } from '@/hooks/useUserProfile';
 import {
   clampStart,
   findOverlaps,
@@ -56,9 +56,7 @@ import { DatePickerVirgilio } from '@/components/ui/date-picker-virgilio';
 import { TimezonePicker } from '@/components/booking/TimezonePicker';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import {
   Command,
@@ -633,6 +631,7 @@ export function ScheduleInterviewSheet({
   withUserId,
 }: ScheduleInterviewSheetProps) {
   const { user } = useAuth();
+  const { profile: me } = useUserProfile();
   const queryClient = useQueryClient();
   const isReschedule = !!oldBookingId;
   const [isDeleting, setIsDeleting] = useState(false);
@@ -646,15 +645,10 @@ export function ScheduleInterviewSheet({
   const [formatOption, setFormatOption] = useState<LocationKind>('video');
   const [siteAddress, setSiteAddress] = useState('');
   const [guestEmails, setGuestEmails] = useState<string[]>([]);
-  const [inviteSubject, setInviteSubject] = useState('');
-  const [inviteMessage, setInviteMessage] = useState('');
-  const [attachments, setAttachments] = useState<File[]>([]);
-  const [includeScorecardPrompt, setIncludeScorecardPrompt] = useState(true);
-  const [autoRecord, setAutoRecord] = useState(true);
-  const [reminder24h, setReminder24h] = useState(true);
-  // On by default: the candidate gets the confirmation email and calendar invite.
-  // Off, only the panel does (and a reschedule doesn't email them the cancellation).
-  const [sendToCandidate, setSendToCandidate] = useState(true);
+  // Sending is on by default: the candidate gets the confirmation email and calendar
+  // invite. Off, only the panel does (and a reschedule doesn't email them the cancellation).
+  const [invitation, setInvitation] = useState<InvitationDraft>(NEW_INVITATION);
+  const sendToCandidate = invitation.send;
   const candidateFirst = candidateName.trim().split(/\s+/)[0] || 'the candidate';
 
   const { data: tenantMembers } = useCustomerMembers(organizationId);
@@ -831,7 +825,7 @@ export function ScheduleInterviewSheet({
       const { data, error } = await supabase
         .from('scheduled_bookings')
         .select(
-          'id, interviewer_id, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, guest_emails, scheduled_booking_attendees(user_id)',
+          'id, interviewer_id, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, booked_by, guest_emails, scheduled_booking_attendees(user_id)',
         )
         .eq('id', oldBookingId!)
         .maybeSingle();
@@ -839,6 +833,7 @@ export function ScheduleInterviewSheet({
       return data as {
         id: string;
         interviewer_id: string | null;
+        booked_by: string | null;
         scheduled_start: string;
         scheduled_end: string | null;
         duration_minutes: number | null;
@@ -897,7 +892,8 @@ export function ScheduleInterviewSheet({
     }
 
     if (oldBooking.guest_emails?.length) setGuestEmails(oldBooking.guest_emails);
-    if (oldBooking.notes) setInviteMessage(oldBooking.notes);
+    const note = withoutClash(oldBooking.notes);
+    if (note) setInvitation((d) => ({ ...d, message: note }));
   }, [open, oldBooking, isGroupMode, availableInterviewers]);
 
 
@@ -1010,6 +1006,24 @@ export function ScheduleInterviewSheet({
     ? `Overlaps ${overlaps.map((o) => `${o.name}'s ${o.title}`).join(' and ')}`
     : null;
 
+  // Rescheduling an interview the candidate booked keeps their own notes as theirs.
+  const candidatesNote = !!oldBooking && !oldBooking.booked_by && !!invitation.message.trim()
+    && invitation.message.trim() === withoutClash(oldBooking.notes);
+  const invite = useMemo<Omit<CandidateInvite, 'note'>>(
+    () => ({
+      candidateName,
+      headline: `${stageName} - ${jobTitle}`,
+      hosts: gridPanelists.map((p) => p.name),
+      start: gridPanelists.length ? selectedSlot?.start ?? '' : '',
+      timeZone: scheduleZone,
+      minutes: selectedDuration,
+      place: meetingType === 'google_meet' ? { kind: 'meet' } : { kind: 'text', text: customLocation },
+      noteFrom: candidatesNote ? null : [me?.first_name, me?.last_name].filter(Boolean).join(' ') || 'the hiring team',
+      googleInvite: meetingType === 'google_meet',
+    }),
+    [candidateName, stageName, jobTitle, gridPanelists, selectedSlot, scheduleZone, selectedDuration, meetingType, customLocation, candidatesNote, me],
+  );
+
   const jumpToFreeSlot = () => {
     const fits = panelFree.filter((w) => w.endMin - w.startMin >= selectedDuration);
     const after = fits.find((w) => selectedStartMin === null || w.startMin >= selectedStartMin);
@@ -1080,13 +1094,15 @@ export function ScheduleInterviewSheet({
       }
       return data;
     },
-    onSuccess: async () => {
+    onSuccess: async (result: { candidate_email_failed?: boolean } | null) => {
       const successName = isGroupMode
         ? displayedPanelists.map(fullName).join(', ')
         : selectedInterviewer?.profiles?.first_name || 'interviewer';
       toast({
         title: isReschedule ? 'Interview Rescheduled' : 'Interview Scheduled',
-        description: sendToCandidate
+        description: sendToCandidate && result?.candidate_email_failed
+          ? `Interview scheduled, but the email to ${candidateFirst} couldn\u2019t be sent. Email them the details yourself.`
+          : sendToCandidate
           ? `Interview scheduled with ${successName} for ${stageName}.`
           : `Interview scheduled with ${successName} for ${stageName} · ${candidateFirst} wasn\u2019t sent an invite.`,
       });
@@ -1128,7 +1144,7 @@ export function ScheduleInterviewSheet({
       setFormatOption('video');
       setSiteAddress('');
       setGuestEmails([]);
-      setSendToCandidate(true);
+      setInvitation(NEW_INVITATION);
       onOpenChange(false);
     },
     onError: (error: any) => {
@@ -1188,16 +1204,32 @@ export function ScheduleInterviewSheet({
         new Date(selectedSlot.start).getTime() + selectedDuration * 60 * 1000,
       ).toISOString(),
       duration_minutes: selectedDuration,
-      notes:
-        [inviteMessage || formData.notes || '', overlapNote || '']
-          .filter(Boolean)
-          .join('\n\n') || null,
+      // What the candidate reads. Folded away with sending off, so it isn't sent then.
+      notes: (sendToCandidate && invitation.message.trim()) || null,
       job_id: jobId,
       candidate_id: candidateId,
       job_candidate_association_id: associationId,
       job_hiring_stage_id: jhsId,
       booked_by_user_id: user?.id,
       send_invitation: sendToCandidate,
+      invitation: {
+        subject: sendToCandidate ? invitation.subject.trim() : '',
+        files: sendToCandidate
+          ? await Promise.all(
+              invitation.files.map(async (f) => ({
+                filename: f.name,
+                content: await fileToBase64(f),
+                content_type: f.type || 'application/octet-stream',
+              })),
+            )
+          : [],
+        scorecard_link: invitation.scorecardLink,
+        note_taker: invitation.noteTaker,
+        reminder: invitation.reminder,
+        // For the interviewers only: it names what's on their calendar.
+        clash: overlapNote,
+        note_is_candidates: candidatesNote,
+      },
       meeting_type_preference: meetingType,
       custom_meeting_location: meetingType === 'custom' ? customLocation : null,
       guest_emails: guestEmails.length > 0 ? guestEmails : undefined,
@@ -1214,8 +1246,7 @@ export function ScheduleInterviewSheet({
       setFormatOption('video');
       setSiteAddress('');
       setGuestEmails([]);
-      setInviteMessage('');
-      setSendToCandidate(true);
+      setInvitation(NEW_INVITATION);
       prefilledFromRef.current = null;
     }
 
@@ -1526,7 +1557,7 @@ export function ScheduleInterviewSheet({
                                   {' '}
                                   · overlaps{' '}
                                   {overlaps.map((o) => `${o.name}'s ${o.title}`).join(' and ')}. You
-                                  can still book it — Gio flags the overlap in the invite.
+                                  can still book it: Gio tells the interviewers, not {candidateFirst}.
                                 </>
                               ) : (
                                 <> · everyone on the panel is free.</>
@@ -1551,147 +1582,13 @@ export function ScheduleInterviewSheet({
                   </div>
                 </SectionCard>
 
-                <SectionCard
-                  label="INVITATION"
-                  rightSlot={
-                    <button
-                      type="button"
-                      onClick={() => {
-                        toast({
-                          title: 'Coming soon',
-                          description: 'Gio will draft the invite for you.',
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[12px] font-poppins font-medium text-virgilio-purple hover:bg-[hsl(var(--badge-lilac))]/60 transition-colors"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Generate with Gio
-                    </button>
-                  }
-                >
-                  <div className="space-y-1.5">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Subject <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      value={inviteSubject}
-                      onChange={(e) => setInviteSubject(e.target.value)}
-                      placeholder={`${stageName} — ${jobTitle}`}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Message <span className="text-virgilio-muted/70">(optional)</span>
-                    </Label>
-                    <Textarea
-                      value={inviteMessage}
-                      onChange={(e) => setInviteMessage(e.target.value)}
-                      placeholder={`Hi ${candidateName.split(' ')[0]},\n\nLooking forward to your ${stageName.toLowerCase()}…`}
-                      className="resize-none min-h-[140px]"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Attachments <span className="text-virgilio-muted/70">(optional)</span>
-                    </Label>
-                    <div className="flex flex-wrap gap-2 items-center">
-                      {attachments.map((file, idx) => (
-                        <RemovableChip
-                          key={`${file.name}-${idx}`}
-                          tone="neutral"
-                          size="sm"
-                          onRemove={() =>
-                            setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                        >
-                          <Paperclip className="h-3 w-3" />
-                          {file.name}
-                        </RemovableChip>
-                      ))}
-                      <label className="inline-flex items-center gap-1 h-[26px] px-2.5 rounded-full border border-dashed border-virgilio-border text-[12px] font-inter font-medium text-virgilio-muted hover:text-virgilio-purple hover:border-virgilio-purple/50 transition-colors cursor-pointer">
-                        <Plus className="h-3 w-3" />
-                        Add file
-                        <input
-                          type="file"
-                          multiple
-                          className="sr-only"
-                          onChange={(e) => {
-                            const files = Array.from(e.target.files || []);
-                            if (files.length) setAttachments((prev) => [...prev, ...files]);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 pt-2 border-t border-virgilio-border/70">
-                    {(
-                      [
-                        {
-                          id: 'send-to-candidate',
-                          label: `Send the invite to ${candidateFirst}`,
-                          help: sendToCandidate
-                            ? `Confirmation email and calendar invite to ${candidateEmail.trim() || candidateFirst}.`
-                            : `Only the panel gets the invite. Tell ${candidateFirst} yourself.`,
-                          checked: sendToCandidate,
-                          onChange: setSendToCandidate,
-                        },
-                        {
-                          id: 'scorecard',
-                          label: 'Include scorecard prompt in invite',
-                          help: 'Each panelist gets a link to fill out their scorecard right after.',
-                          checked: includeScorecardPrompt,
-                          onChange: setIncludeScorecardPrompt,
-                        },
-                        {
-                          id: 'autorecord',
-                          label: 'Auto-record with Gio note-taker',
-                          help: 'Transcribes the meeting and drafts a summary.',
-                          checked: autoRecord,
-                          onChange: setAutoRecord,
-                        },
-                        {
-                          id: 'reminder',
-                          label: 'Reminder 24h before',
-                          help: `Sends a friendly nudge to ${candidateName.split(' ')[0]} and the panel.`,
-                          checked: reminder24h,
-                          onChange: setReminder24h,
-                        },
-                      ]
-                    ).map((row, idx, arr) => (
-                      <div
-                        key={row.id}
-                        className={cn(
-                          'flex items-start justify-between gap-4',
-                          idx < arr.length - 1 && 'pb-3 border-b border-virgilio-border/60',
-                        )}
-                      >
-                        <div className="min-w-0">
-                          <Label
-                            htmlFor={row.id}
-                            className="text-[13px] font-poppins font-medium text-virgilio-text"
-                          >
-                            {row.label}
-                          </Label>
-                          <p className="text-body-xs text-virgilio-muted mt-0.5 break-words">{row.help}</p>
-                        </div>
-                        <Switch
-                          id={row.id}
-                          checked={row.checked}
-                          onCheckedChange={row.onChange}
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                </SectionCard>
-
-
-
-
+                <InvitationCard
+                  draft={invitation}
+                  onChange={(patch) => setInvitation((d) => ({ ...d, ...patch }))}
+                  invite={invite}
+                  email={candidateEmail.trim()}
+                  eventTitle={`${stageName} with ${candidateName} - ${jobTitle}`}
+                />
               </form>
             </Form>
           )}
