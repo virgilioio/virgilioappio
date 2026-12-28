@@ -11,7 +11,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { toast } from '@/hooks/use-toast';
 import {
   AlertCircle,
-  Briefcase,
   CheckCircle2,
   Layers,
   Mail,
@@ -49,7 +48,6 @@ import {
   isValidTimeZone,
   zoneAbbr,
   localDayKey,
-  zoneCityLabel,
   zoneDayKey,
 } from '@/lib/timezoneFormat';
 import { useCustomerMembers, type Member } from '@/hooks/useCustomerMembers';
@@ -1238,9 +1236,22 @@ export function ScheduleInterviewSheet({
                   Calendar-aware
                 </Badge>
               </div>
-              <p className="text-body-sm text-virgilio-muted">
-                We check everyone's calendar in real time and only show slots that work for the whole panel.
-              </p>
+              <div className="flex items-center gap-2 min-w-0 pt-1">
+                <Avatar className="h-6 w-6 shrink-0">
+                  <AvatarFallback className="text-[10px]">
+                    {candidateName
+                      .split(' ')
+                      .map((n) => n[0])
+                      .slice(0, 2)
+                      .join('')
+                      .toUpperCase()}
+                  </AvatarFallback>
+                </Avatar>
+                <p className="mb-0 min-w-0 text-[13px] leading-5 text-virgilio-muted line-clamp-2 sm:line-clamp-1">
+                  <span className="font-poppins font-medium text-virgilio-text">{candidateName}</span>
+                  {' '}· {jobTitle} · {selectedDuration} min
+                </p>
+              </div>
             </div>
           </div>
         </header>
@@ -1287,98 +1298,57 @@ export function ScheduleInterviewSheet({
           ) : (
             <Form {...form}>
               <form onSubmit={handleSubmit} className="space-y-6">
-                <SectionCard label="WHAT & WHO">
-                  <div className="flex items-center gap-3 pb-4 border-b border-virgilio-border/70">
-                    <div className="h-9 w-9 rounded-lg bg-[hsl(var(--badge-lilac))] flex items-center justify-center shrink-0">
-                      <Briefcase className="h-4 w-4 text-[hsl(var(--badge-lilac-foreground))]" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-poppins font-medium text-virgilio-text truncate">
-                        {stageName}
+                {/* Who's in the interview: what it's for is in the header. */}
+                <SectionCard label="WHO">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex h-5 items-center">
+                        <Label className="text-form-label text-virgilio-muted">
+                          Interviewers <span className="text-destructive">*</span>
+                        </Label>
                       </div>
-                      <div className="text-body-xs text-virgilio-muted truncate">
-                        {jobTitle} · {selectedDuration}-min interview
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 pb-4 border-b border-virgilio-border/70">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar className="h-9 w-9">
-                        <AvatarFallback>
-                          {candidateName
-                            .split(' ')
-                            .map((n) => n[0])
-                            .slice(0, 2)
-                            .join('')
-                            .toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-poppins font-medium text-virgilio-text truncate">
-                          {candidateName}
+                      {isGroupMode ? (
+                        <div className="flex flex-wrap gap-2 items-center">
+                          {displayedPanelists.map((p) => (
+                            <Badge key={p.id} tone="purple" size="md">
+                              {fullName(p)}
+                            </Badge>
+                          ))}
                         </div>
-                        <div className="text-body-xs text-virgilio-muted truncate">
-                          {jobTitle} · {zoneCityLabel(scheduleZone)}
-                        </div>
-                      </div>
+                      ) : (
+                        <PanelistComboField
+                          selected={displayedPanelists}
+                          available={availableInterviewers}
+                          unavailable={interviewersWithoutBookingConfig}
+                          onSelect={(p) => setSelectedInterviewer(p)}
+                          onRemove={() => setSelectedInterviewer(null)}
+                        />
+                      )}
+                      <p className="mb-0 text-body-xs text-virgilio-muted">
+                        Calendars sync from Google Workspace.
+                      </p>
                     </div>
-                    <Badge tone="green" dot pulse size="sm">
-                      Confirmed avail.
-                    </Badge>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Interviewers <span className="text-destructive">*</span>
-                    </Label>
-                    {isGroupMode ? (
-                      <div className="flex flex-wrap gap-2 items-center">
-                        {displayedPanelists.map((p) => (
-                          <Badge key={p.id} tone="purple" size="md">
-                            {fullName(p)}
-                          </Badge>
-                        ))}
+                    <div className="space-y-2 min-w-0 pt-4 border-t border-virgilio-border/70 sm:pt-0 sm:border-t-0 sm:pl-4 sm:border-l">
+                      <div className="flex h-5 items-center justify-between gap-3">
+                        <Label className="text-form-label text-virgilio-muted">
+                          Guests <span className="text-virgilio-muted/70">(optional)</span>
+                        </Label>
+                        <span className="text-[11px] font-inter text-virgilio-muted tabular-nums">
+                          {guestEmails.length}/10
+                        </span>
                       </div>
-                    ) : (
-                      <PanelistComboField
-                        selected={displayedPanelists}
-                        available={availableInterviewers}
-                        unavailable={interviewersWithoutBookingConfig}
-                        onSelect={(p) => setSelectedInterviewer(p)}
-                        onRemove={() => setSelectedInterviewer(null)}
+                      <GuestComboField
+                        emails={guestEmails}
+                        onChange={setGuestEmails}
+                        members={tenantMembers}
+                        excludeEmails={[candidateEmail]}
                       />
-                    )}
-                    <p className="text-body-xs text-virgilio-muted">
-                      Calendars sync from Google Workspace. Gio finds shared slots in real time.
-                    </p>
+                      <p className="mb-0 text-body-xs text-virgilio-muted">
+                        Guests get the calendar invite too.
+                      </p>
+                    </div>
                   </div>
                 </SectionCard>
-
-                <SectionCard
-                  label="GUESTS"
-                  rightSlot={
-                    <span className="text-[11px] font-inter text-virgilio-muted tabular-nums">
-                      {guestEmails.length}/10
-                    </span>
-                  }
-                >
-                  <div className="space-y-2">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Cc'd guests <span className="text-virgilio-muted/70">(optional)</span>
-                    </Label>
-                    <GuestComboField
-                      emails={guestEmails}
-                      onChange={setGuestEmails}
-                      members={tenantMembers}
-                      excludeEmails={[candidateEmail]}
-                    />
-                    <p className="text-body-xs text-virgilio-muted">
-                      Teammates appear with their name. External emails are added as-is and receive the calendar invite.
-                    </p>
-                  </div>
-                </SectionCard>
-
 
                 <SectionCard
                   label="WHEN"
