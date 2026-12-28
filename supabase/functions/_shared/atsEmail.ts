@@ -8,7 +8,7 @@
 // Tables and inline styles only. ASCII only in this file: typographic
 // characters are HTML entities.
 
-import { appBase } from "./referenceTokens.ts";
+import { appBase } from "./appBase.ts";
 
 export const esc = (s: unknown) =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

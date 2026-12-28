@@ -6,6 +6,7 @@
 // verify side collapses to one indistinguishable `not_found`.
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { appBase } from "./appBase.ts";
 
 export type ReferenceTokenKind = "candidate" | "referee" | "report";
 
@@ -35,9 +36,7 @@ export function adminClient(): SupabaseClient {
   );
 }
 
-export function appBase(): string {
-  return (Deno.env.get("PUBLIC_APP_URL") ?? "https://app.gogio.io").replace(/\/$/, "");
-}
+export { appBase };
 
 function b64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))

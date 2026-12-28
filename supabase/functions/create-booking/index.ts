@@ -12,7 +12,39 @@ function utf8ToBase64(text: string): string {
 }
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { startInterval } from '../_shared/bookingSlots.ts';
+import {
+  candidateEventText,
+  candidateInviteHtml,
+  cleanFiles,
+  inviteSubject,
+  noteHtml,
+  reminderApplies,
+  type CandidateInvite,
+} from '../_shared/interviewInvite.ts';
+import { esc } from '../_shared/atsEmail.ts';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+
+/** The interviewer's active teammate behind this request's own sign-in, or null (a public booking). */
+async function signedInTeammate(supabase: any, req: Request, bookingConfigId: string): Promise<{ id: string; name: string } | null> {
+  const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!token) return null;
+  const { data, error } = await supabase.auth.getUser(token);
+  const id = data?.user?.id;
+  if (error || !id) return null;
+  const { data: host } = await supabase
+    .from('booking_configurations').select('user_id').eq('id', bookingConfigId).maybeSingle();
+  if (!host?.user_id) return null;
+  const { data: seats } = await supabase
+    .from('members')
+    .select('user_id, tenant_id')
+    .in('user_id', [id, host.user_id])
+    .eq('user_status', 'active');
+  const workspaces = (who: string) => (seats ?? []).filter((m: any) => m.user_id === who).map((m: any) => m.tenant_id);
+  const theirs = new Set(workspaces(host.user_id));
+  if (!workspaces(id).some((w: string) => w && theirs.has(w))) return null;
+  const { data: p } = await supabase.from('profiles').select('first_name, last_name').eq('user_id', id).maybeSingle();
+  return { id, name: [p?.first_name, p?.last_name].filter(Boolean).join(' ').trim() };
+}
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -297,6 +329,20 @@ serve(async (req) => {
 
     console.log('[create-booking] Creating booking for:', candidate_email);
 
+    // The Schedule Interview sheet's own options (2026-12-28). This function is open to
+    // the public booking page, so they count only for a signed-in, active teammate:
+    // anyone else could otherwise send their own subject and files from our mailboxes.
+    const teammate = 'invitation' in payload ? await signedInTeammate(supabase, req, booking_config_ids?.[0] ?? booking_config_id) : null;
+    const invitation = teammate && payload.invitation && typeof payload.invitation === 'object' ? payload.invitation : null;
+    // Clashes are for the interviewers only: they name someone's calendar event.
+    const clashNote: string = invitation && typeof invitation.clash === 'string' ? invitation.clash.trim().slice(0, 500) : '';
+    const inviteFiles = invitation ? cleanFiles(invitation.files) : [];
+    const withScorecardLink = invitation?.scorecard_link !== false;
+    const withNoteTaker = invitation?.note_taker !== false;
+    const wantsReminder = invitation?.reminder === true;
+    // Whose note it is: a teammate's, unless they're moving an interview the candidate booked.
+    const noteFrom: string | null = invitation && invitation.note_is_candidates !== true ? teammate?.name || 'the hiring team' : null;
+
     // VALIDATION: Always resolve and use the correct association ID based on candidate_id + job_id
     let validatedAssociationId = job_candidate_association_id;
 
@@ -370,13 +416,12 @@ serve(async (req) => {
       isJobSpecificBooking = true;
       const { data: stageData } = await supabase
         .from('job_hiring_stages')
-        .select('stage:job_stages(stage_name)')
+        .select('custom_stage_name, stage:job_stages(stage_name)')
         .eq('id', effectiveStageId)
         .single();
-      
-      if (stageData?.stage?.stage_name) {
-        stageName = stageData.stage.stage_name;
-      }
+
+      // A stage renamed in the job's plan goes by that name, as on every screen.
+      stageName = stageData?.custom_stage_name || stageData?.stage?.stage_name || stageName;
     }
 
     if (effectiveJobId) {
@@ -747,10 +792,23 @@ serve(async (req) => {
       return code;
     };
     
-    // Simple bookings (Calendly-like) don't get transcript ingest
-    const transcriptIngestCode = isJobSpecificBooking ? generateIngestCode() : null;
-    const transcriptIngestEmail = isJobSpecificBooking ? `int_${transcriptIngestCode}@ingest.gogio.io` : null;
-    console.log('[create-booking] Transcript ingest:', isJobSpecificBooking ? transcriptIngestEmail : 'disabled (simple booking)');
+    // Simple bookings (Calendly-like) don't get transcript ingest, nor does an interview
+    // scheduled with the note-taker switched off: without the address Gio neither waits
+    // for a recap nor looks for the meeting in Fireflies (interview_notes_lookup_sweep).
+    const usesNoteTaker = isJobSpecificBooking && withNoteTaker;
+    const transcriptIngestCode = usesNoteTaker ? generateIngestCode() : null;
+    const transcriptIngestEmail = usesNoteTaker ? `int_${transcriptIngestCode}@ingest.gogio.io` : null;
+    console.log('[create-booking] Transcript ingest:', transcriptIngestEmail ?? 'disabled');
+    const scorecardUrl = withScorecardLink ? candidateProfileUrl : null;
+    // Google's own "email me 24 hours before" is only for the calendar's owner. When the
+    // sheet decides about reminders, Gio sends them (interview-reminders), never both.
+    const googleReminders = {
+      useDefault: false,
+      overrides: [
+        ...(invitation ? [] : [{ method: 'email', minutes: 24 * 60 }]),
+        { method: 'popup', minutes: 30 },
+      ],
+    };
 
     if (!accessToken || !calendarIdentity) {
       console.warn('[create-booking] No interviewer OAuth token or calendar identity — skipping Google Calendar event creation. Ingest email will NOT be on the invite. accessToken present:', !!accessToken, 'calendarIdentity present:', !!calendarIdentity);
@@ -771,7 +829,7 @@ serve(async (req) => {
             },
             body: JSON.stringify({
               summary: interviewTitle,
-              description: `${Kind} ${isMeeting ? 'booked' : 'scheduled'} via Gio ATS\n\n${isMeeting ? 'BOOKED BY' : 'CANDIDATE DETAILS'}:\nName: ${candidate_name}\nEmail: ${candidate_email}${candidate_phone ? `\nPhone: ${candidate_phone}` : ''}${notes ? `\n\nNOTES:\n${notes}` : ''}${meeting_type_preference === 'custom' && custom_meeting_location ? `\n\nMEETING LOCATION:\n${custom_meeting_location}` : ''}${candidateProfileUrl ? `\n\n📝 SUBMIT SCORECARD:\n${candidateProfileUrl}` : ''}${transcriptIngestEmail ? `\n\n🎙️ TRANSCRIPT EMAIL:\n${transcriptIngestEmail}\n(Add this to your note-taking app to auto-generate interview notes)` : ''}`,
+              description: `${Kind} ${isMeeting ? 'booked' : 'scheduled'} via Gio ATS\n\n${isMeeting ? 'BOOKED BY' : 'CANDIDATE DETAILS'}:\nName: ${candidate_name}\nEmail: ${candidate_email}${candidate_phone ? `\nPhone: ${candidate_phone}` : ''}${notes ? `\n\nNOTES:\n${notes}` : ''}${meeting_type_preference === 'custom' && custom_meeting_location ? `\n\nMEETING LOCATION:\n${custom_meeting_location}` : ''}${scorecardUrl ? `\n\n📝 SUBMIT SCORECARD:\n${scorecardUrl}` : ''}${transcriptIngestEmail ? `\n\n🎙️ TRANSCRIPT EMAIL:\n${transcriptIngestEmail}\n(Add this to your note-taking app to auto-generate interview notes)` : ''}`,
               start: {
                 dateTime: scheduled_start,
                 timeZone: config.timezone,
@@ -801,13 +859,7 @@ serve(async (req) => {
                   conferenceSolutionKey: { type: 'hangoutsMeet' },
                 },
               } : undefined,
-              reminders: {
-                useDefault: false,
-                overrides: [
-                  { method: 'email', minutes: 24 * 60 },
-                  { method: 'popup', minutes: 30 },
-                ],
-              },
+              reminders: googleReminders,
             }),
           }
         );
@@ -898,15 +950,12 @@ serve(async (req) => {
                   },
                   body: JSON.stringify({
                     summary: interviewTitle,
-                    description: `You have ${isMeeting ? 'a meeting' : 'an interview'} scheduled with ${hostNames.join(' & ')}.\n\n${
-                      googleMeetLink 
-                        ? `Join via Google Meet: ${googleMeetLink}` 
-                        : custom_meeting_location 
-                          ? `Location: ${custom_meeting_location}` 
-                          : config.meeting_location 
-                            ? `Location: ${config.meeting_location}` 
-                            : ''
-                    }${notes ? `\n\nAdditional information:\n${notes}` : ''}`,
+                    description: candidateEventText({
+                      hosts: hostNames,
+                      isMeeting,
+                      place: { kind: 'meet', url: googleMeetLink },
+                      note: notes,
+                    }),
                     start: {
                       dateTime: scheduled_start,
                       timeZone: candidate_timezone,
@@ -918,13 +967,7 @@ serve(async (req) => {
                     attendees: [
                       { email: candidate_email }, // Only candidate
                     ],
-                    reminders: {
-                      useDefault: false,
-                      overrides: [
-                        { method: 'email', minutes: 24 * 60 },
-                        { method: 'popup', minutes: 30 },
-                      ],
-                    },
+                    reminders: googleReminders,
                     ...(conferenceData && { conferenceData }), // Attach Google Meet to candidate's event
                   }),
                 }
@@ -1052,6 +1095,28 @@ serve(async (req) => {
       }
     }
 
+    // The day-before reminder (interview-reminders sends it, from the booking as it is
+    // then). A candidate who reschedules from their link keeps the one they had.
+    try {
+      let reminder = wantsReminder ? { to_candidate: !!send_invitation } : null;
+      if (!reminder && !invitation && reschedule_booking_id) {
+        const { data: prior } = await supabase
+          .from('interview_reminders')
+          .select('to_candidate')
+          .eq('booking_id', reschedule_booking_id)
+          .maybeSingle();
+        reminder = prior ?? null;
+      }
+      if (reminder && reminderApplies(scheduled_start)) {
+        const { error: reminderError } = await supabase
+          .from('interview_reminders')
+          .insert({ booking_id: bookingId, to_candidate: reminder.to_candidate });
+        if (reminderError) throw reminderError;
+      }
+    } catch (reminderErr) {
+      console.error('[create-booking] Failed to queue the reminder:', reminderErr);
+    }
+
     // Generate ICS file content
     const formatDateForICS = (date: Date): string => {
       return date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
@@ -1108,7 +1173,7 @@ serve(async (req) => {
       `DTSTART:${formatDateForICS(new Date(scheduled_start))}`,
       `DTEND:${formatDateForICS(new Date(scheduled_end))}`,
       `SUMMARY:${escapeICSText(interviewTitle)}`,
-      `DESCRIPTION:${escapeICSText(`Scheduled via Gio ATS\n\n${isMeeting ? 'Notes' : 'Candidate Notes'}:\n${notes || 'None'}`)}`,
+      `DESCRIPTION:${escapeICSText(`Scheduled via Gio ATS\n\n${isMeeting || noteFrom ? 'Notes' : 'Candidate Notes'}:\n${notes || 'None'}`)}`,
       `LOCATION:${escapeICSText(
         meeting_type_preference === 'google_meet' 
           ? (googleMeetLink || config.meeting_location || '') 
@@ -1130,79 +1195,49 @@ serve(async (req) => {
 
 
     // Send confirmation email to candidate (only if send_invitation is true)
+    let candidateEmailFailed = false;
     if (send_invitation) {
       try {
-        // Import email template
-        const { createEmailTemplate, formatEmailList } = await import('../_shared/emailTemplate.ts');
-
-        const formattedDate = new Date(scheduled_start).toLocaleString('en-US', { 
-          weekday: 'long', 
-          year: 'numeric', 
-          month: 'long', 
-          day: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit',
+        // The same builder draws the sheet's Preview (_shared/interviewInvite.ts).
+        const place: CandidateInvite['place'] = googleMeetLink
+          ? { kind: 'meet', url: googleMeetLink }
+          : custom_meeting_location || config.meeting_location
+            ? { kind: 'text', text: custom_meeting_location || config.meeting_location }
+            : null;
+        const invite: CandidateInvite = {
+          candidateName: candidate_name,
+          headline,
+          isMeeting,
+          hosts: allInterviewerNames,
+          start: scheduled_start,
           timeZone: candidate_timezone,
-          // Name the zone: the candidate may be scheduled from another country.
-          timeZoneName: 'short',
-        });
-
-        const meetingDetails = [
-          `<strong>Date & Time:</strong> ${formattedDate}`,
-          `<strong>Duration:</strong> ${durationMinutes} minutes`,
-          `<strong>${isMeeting ? (isGroupBooking ? 'Hosts' : 'Host') : (isGroupBooking ? 'Interviewers' : 'Interviewer')}:</strong> ${interviewersDisplay}`,
+          minutes: durationMinutes,
+          place,
+          note: notes,
+          noteFrom,
+          googleInvite: !candidateNeedsIcs,
+        };
+        const attachments = [
+          ...inviteFiles,
+          ...(candidateNeedsIcs
+            ? [{ filename: `${kind}.ics`, content: candidateIcsBase64, content_type: 'text/calendar' }]
+            : []),
         ];
 
-        if (googleMeetLink) {
-          meetingDetails.push(`<strong>Join via:</strong> <a href="${googleMeetLink}">Google Meet</a>`);
-        } else if (custom_meeting_location) {
-          meetingDetails.push(`<strong>Location:</strong> ${custom_meeting_location}`);
-        } else if (config.meeting_location) {
-          meetingDetails.push(`<strong>Location:</strong> ${config.meeting_location}`);
-        }
-
-        let emailContent = `
-          <p>Your ${kind} with <strong>${interviewersDisplay}</strong> has been confirmed.</p>
-          <div class="divider"></div>
-          <p><strong>${Kind} Details:</strong></p>
-          ${formatEmailList(meetingDetails)}
-          ${notes ? `<p style="margin-top: 16px;"><strong>Your notes:</strong><br/>${notes}</p>` : ''}
-          <p style="margin-top: 24px;">${candidateNeedsIcs
-            ? `A calendar invite is attached to this email. We recommend adding it to your calendar so you don't miss the ${kind}.`
-            : `You've also received a separate calendar invitation for this ${kind} — please accept it so it lands on your calendar.`}</p>
-        `;
-
-        const candidateEmailBody = createEmailTemplate({
-          recipientName: candidate_name,
-          preheaderText: `Your ${kind} is confirmed for ${formattedDate}`,
-          title: `Your ${kind} is confirmed`,
-          eyebrow: headline,
-          product: 'Scheduling',
-          content: emailContent,
-          footerNote: 'If you need to reschedule, please contact us as soon as possible.'
-        });
-
-        await supabase.functions.invoke('send-user-email', {
+        const { error: sendError } = await supabase.functions.invoke('send-user-email', {
           body: {
             from_email: profile.email,
             to: [candidate_email],
-            subject: `Your ${Kind} is Confirmed: ${headline}`,
-            body_html: candidateEmailBody,
-            ...(candidateNeedsIcs
-              ? {
-                  attachments: [{
-                    filename: `${kind}.ics`,
-                    content: candidateIcsBase64,
-                    content_type: 'text/calendar',
-                  }],
-                }
-              : {}),
+            subject: inviteSubject(invite, invitation?.subject),
+            body_html: candidateInviteHtml(invite),
+            ...(attachments.length ? { attachments } : {}),
           },
         });
-
+        if (sendError) throw sendError;
 
         console.log('[create-booking] Candidate confirmation email sent');
       } catch (emailError) {
+        candidateEmailFailed = true;
         console.error('[create-booking] Failed to send candidate email:', emailError);
       }
     } else {
@@ -1275,12 +1310,13 @@ serve(async (req) => {
           ${formatEmailList(candidateDetails)}
           <p style="margin-top: 24px;"><strong>${Kind} Details:</strong></p>
           ${formatEmailList(interviewDetails)}
-          ${notes ? `<p style="margin-top: 24px;"><strong>${isMeeting ? 'Notes' : 'Candidate Notes'}:</strong><br/>${notes}</p>` : ''}
-          ${candidateProfileUrl ? `
+          ${clashNote ? `<p style="margin-top: 24px;"><strong>Clash:</strong><br/>${noteHtml(clashNote)}</p>` : ''}
+          ${notes ? `<p style="margin-top: 24px;"><strong>${isMeeting ? 'Notes' : noteFrom ? `${esc(noteFrom)}'s note to ${esc(candidate_name)}` : 'Candidate Notes'}:</strong><br/>${noteHtml(notes)}</p>` : ''}
+          ${scorecardUrl ? `
             <div style="margin-top: 24px; padding: 16px; background-color: #f0f9ff; border-left: 4px solid #3b82f6; border-radius: 4px;">
               <p style="margin: 0; color: #1e40af;"><strong>📝 Submit Scorecard:</strong></p>
               <p style="margin: 8px 0 0 0;">
-                <a href="${candidateProfileUrl}" style="color: #2563eb; text-decoration: none; font-weight: 500;">
+                <a href="${scorecardUrl}" style="color: #2563eb; text-decoration: none; font-weight: 500;">
                   View candidate profile and submit your scorecard →
                 </a>
               </p>
@@ -1357,7 +1393,7 @@ serve(async (req) => {
           <div class="divider"></div>
           <p><strong>${Kind} Details:</strong></p>
           ${formatEmailList(guestMeetingDetails)}
-          ${notes ? `<p style="margin-top: 16px;"><strong>Notes:</strong><br/>${notes}</p>` : ''}
+          ${notes ? `<p style="margin-top: 16px;"><strong>Notes:</strong><br/>${noteHtml(notes)}</p>` : ''}
           <p style="margin-top: 24px;">A calendar invite is attached to this email.</p>
         `;
 
@@ -1461,6 +1497,7 @@ serve(async (req) => {
       google_event_id: googleEventId,
       google_meet_link: googleMeetLink,
       event_title: interviewTitle,
+      candidate_email_failed: candidateEmailFailed,
       warning: googleEventId ? null : 'Booking created but calendar event could not be created',
       confirmation_message: 'Booking confirmed! Check your email for details.',
     }), {
