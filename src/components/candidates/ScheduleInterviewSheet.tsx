@@ -102,6 +102,9 @@ interface ScheduleInterviewSheetProps {
   associationId: string;
   oldBookingId?: string | null;
   onDeleted?: () => void;
+  /** Add interview (2026-12-28): one more interview at this stage, with this person
+   *  only, even on a stage whose panel normally interviews together. */
+  withUserId?: string | null;
 }
 
 
@@ -611,6 +614,7 @@ export function ScheduleInterviewSheet({
   associationId,
   oldBookingId,
   onDeleted,
+  withUserId,
 }: ScheduleInterviewSheetProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -662,7 +666,7 @@ export function ScheduleInterviewSheet({
   });
   const schedulingMode: 'any' | 'all' =
     (stageMeta?.interviewer_scheduling_mode as 'any' | 'all') || 'any';
-  const isGroupMode = schedulingMode === 'all';
+  const isGroupMode = schedulingMode === 'all' && !withUserId;
 
   const { data: interviewers, isLoading: loadingInterviewers } = useQuery({
     queryKey: ['stage-interviewers', jhsId],
@@ -787,11 +791,18 @@ export function ScheduleInterviewSheet({
     [groupInterviewers],
   );
 
+  // Add interview: start on the person it was opened for.
   useEffect(() => {
-    if (!isGroupMode && availableInterviewers.length === 1 && !selectedInterviewer) {
+    if (!open || !withUserId || isReschedule || selectedInterviewer) return;
+    const match = availableInterviewers.find((i) => i.member_user_id === withUserId);
+    if (match) setSelectedInterviewer(match);
+  }, [open, withUserId, isReschedule, availableInterviewers, selectedInterviewer]);
+
+  useEffect(() => {
+    if (!withUserId && !isGroupMode && availableInterviewers.length === 1 && !selectedInterviewer) {
       setSelectedInterviewer(availableInterviewers[0]);
     }
-  }, [availableInterviewers, selectedInterviewer, isGroupMode]);
+  }, [availableInterviewers, selectedInterviewer, isGroupMode, withUserId]);
 
   /* ---------- Reschedule: seed the sheet from the existing booking ---------- */
   const { data: oldBooking, isLoading: loadingOldBooking } = useQuery({
@@ -1192,7 +1203,11 @@ export function ScheduleInterviewSheet({
   const emailInvalid = !hasNoEmail && !formSchema.shape.candidate_email.safeParse(candidateEmail.trim()).success;
   const andModeBlocked = isGroupMode && groupConfigIds.length < 2;
 
-  const kicker = isReschedule ? `RESCHEDULE · ${stageName}` : `PIPELINE · ${stageName}`;
+  const kicker = isReschedule
+    ? `RESCHEDULE · ${stageName}`
+    : withUserId
+    ? `ADD INTERVIEW · ${stageName}`
+    : `PIPELINE · ${stageName}`;
   const primaryLabel = isReschedule ? 'Send new invite' : 'Send invite';
   const titleText = isReschedule ? 'Reschedule interview' : 'Schedule interview';
 

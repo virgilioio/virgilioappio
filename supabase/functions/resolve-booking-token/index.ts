@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { linkBookingState, type LinkHost } from "../_shared/bookingTokenMatch.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -73,7 +74,7 @@ serve(async (req) => {
     };
 
     // Check for existing confirmed booking for this candidate + stage
-    let existingBooking = null;
+    let existingBooking: any = null;
     let tokenStatus: 'active' | 'expired' = 'active';
 
     if (tokenData.candidate_id && tokenData.jhs_id) {
@@ -84,53 +85,53 @@ serve(async (req) => {
         .eq('job_hiring_stage_id', tokenData.jhs_id)
         .eq('status', 'confirmed')
         .order('scheduled_start', { ascending: false })
-        .limit(1);
+        .limit(50);
 
-      if (bookings && bookings.length > 0) {
-        const booking = bookings[0];
-        const scheduledEnd = new Date(booking.scheduled_end);
-        const now = new Date();
-        const tokenCreatedAt = tokenData.created_at ? new Date(tokenData.created_at) : null;
+      // A stage can hold interviews with several people (Add interview, 2026-12-28):
+      // a single link counts only the interviews with its own person.
+      let host: LinkHost | null = null;
+      if (tokenData.scheduling_mode !== 'group' && tokenData.short_code) {
+        const { data: hostConfig } = await supabase
+          .from('booking_configurations')
+          .select('id, user_id')
+          .eq('short_code', tokenData.short_code)
+          .maybeSingle();
+        if (hostConfig) host = { userId: hostConfig.user_id ?? null, configId: hostConfig.id ?? null };
+      }
 
-        if (scheduledEnd < now) {
-          // Past booking exists. Only treat as expired if the token predates the booking end
-          // (i.e. it's the original invite). A token minted AFTER the booking ended is a
-          // deliberate renewal/reschedule and should resolve as active.
-          if (!tokenCreatedAt || tokenCreatedAt <= scheduledEnd) {
-            tokenStatus = 'expired';
+      const state = linkBookingState(bookings || [], host, tokenData.created_at ?? null);
+      if (state.expired) tokenStatus = 'expired';
+
+      if (state.existing) {
+        const booking = state.existing;
+        existingBooking = booking;
+
+        // Also fetch interviewer profile for the existing booking view
+        if (booking.interviewer_id) {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('first_name, last_name, avatar_url, email')
+            .eq('user_id', booking.interviewer_id)
+            .maybeSingle();
+
+          if (profile) {
+            existingBooking = { ...existingBooking, interviewer_profile: profile };
           }
-        } else {
-          // Active future booking exists
-          existingBooking = booking;
+        }
 
-          // Also fetch interviewer profile for the existing booking view
-          if (booking.interviewer_id) {
-            const { data: profile } = await supabase
-              .from('profiles')
-              .select('first_name, last_name, avatar_url, email')
-              .eq('user_id', booking.interviewer_id)
-              .maybeSingle();
+        // Fetch booking config display info
+        if (booking.booking_config_id) {
+          const { data: config } = await supabase
+            .from('booking_configurations')
+            .select('display_name, description')
+            .eq('id', booking.booking_config_id)
+            .maybeSingle();
 
-            if (profile) {
-              existingBooking = { ...existingBooking, interviewer_profile: profile };
-            }
-          }
-
-          // Fetch booking config display info
-          if (booking.booking_config_id) {
-            const { data: config } = await supabase
-              .from('booking_configurations')
-              .select('display_name, description')
-              .eq('id', booking.booking_config_id)
-              .maybeSingle();
-
-            if (config) {
-              existingBooking = { ...existingBooking, booking_config: config };
-            }
+          if (config) {
+            existingBooking = { ...existingBooking, booking_config: config };
           }
         }
       }
-
     }
 
     // For group tokens, fetch interviewer names so the public page can render

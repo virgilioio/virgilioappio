@@ -573,6 +573,8 @@ const [scheduleOpen, setScheduleOpen] = useState(false)
 const [scheduleStageId, setScheduleStageId] = useState<string | null>(null)
 const [scheduleStageName, setScheduleStageName] = useState<string>('')
 const [oldBookingId, setOldBookingId] = useState<string | null>(null)
+// Add interview (2026-12-28): one more interview at the stage, with this person.
+const [scheduleWithUserId, setScheduleWithUserId] = useState<string | null>(null)
 
 // Rejection Dialog
 const [rejectionDialogOpen, setRejectionDialogOpen] = useState(false)
@@ -608,6 +610,7 @@ const openScheduleInterview = () => {
   const current = currentStageId ? sorted.find(st => st.jhsId === currentStageId) ?? null : null
   if (current && associationId) {
     setOldBookingId(null)
+    setScheduleWithUserId(null)
     setScheduleStageId(current.jhsId)
     setScheduleStageName(current.stage.stage_name)
     setScheduleOpen(true)
@@ -2058,7 +2061,7 @@ const stageHasAutomation = useMemo(() => {
                           <ClientVerdictBanner
                             verdict={clientVerdict}
                             onFollowUp={() => setEmailComposerOpen(true)}
-                            onSchedule={() => { setOldBookingId(null); setScheduleOpen(true) }}
+                            onSchedule={() => { setOldBookingId(null); setScheduleWithUserId(null); setScheduleOpen(true) }}
                             onTalentPool={handleReject}
                             onDismiss={() => { void resolveClientVerdict() }}
                           />
@@ -2078,8 +2081,10 @@ const stageHasAutomation = useMemo(() => {
                               stageWindowStartAt={stageWindowStartAt}
                               onSchedule={
                                 (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview' || currentStage.stage.stage_type === 'assessment')
-                                  ? () => {
+                                  ? (withUserId?: unknown) => {
                                       setOldBookingId(null)
+                                      // onClick handlers pass an event here: only a user id counts.
+                                      setScheduleWithUserId(typeof withUserId === 'string' ? withUserId : null)
                                       setScheduleStageId(currentStage.jhsId)
                                       setScheduleStageName(currentStage.stage.stage_name)
                                       setScheduleOpen(true)
@@ -2090,6 +2095,7 @@ const stageHasAutomation = useMemo(() => {
                                 (currentStage.stage.stage_type === 'screening' || currentStage.stage.stage_type === 'interview' || currentStage.stage.stage_type === 'assessment')
                                   ? (bookingId: string) => {
                                       setOldBookingId(bookingId)
+                                      setScheduleWithUserId(null)
                                       setScheduleStageId(currentStage.jhsId)
                                       setScheduleStageName(currentStage.stage.stage_name)
                                       setScheduleOpen(true)
@@ -2589,7 +2595,7 @@ const stageHasAutomation = useMemo(() => {
               open={scheduleOpen}
               onOpenChange={(open) => {
                 setScheduleOpen(open);
-                if (!open) setOldBookingId(null);
+                if (!open) { setOldBookingId(null); setScheduleWithUserId(null); }
               }}
               candidateId={candidateId}
               candidateName={candidate?.candidate_name || ''}
@@ -2602,6 +2608,7 @@ const stageHasAutomation = useMemo(() => {
               stageName={scheduleStageName}
               associationId={associationId!}
               oldBookingId={oldBookingId}
+              withUserId={scheduleWithUserId}
             />
           )}
 

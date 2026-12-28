@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Calendar,
   CalendarClock,
+  CalendarPlus,
   CalendarOff,
   CalendarX,
   Check,
@@ -32,6 +33,7 @@ import EditAttendeeEmailDialog from '@/components/candidates/EditAttendeeEmailDi
 import { HomeTaskStageCard, type HomeTaskEmailDraft } from './HomeTaskStageCard'
 import { isHomeTaskStage, useHomeTaskSettings } from '@/lib/homeTaskTeam'
 import { Skeleton } from '@/components/ui/skeleton'
+import { AddInterviewDialog } from './AddInterviewDialog'
 
 interface CurrentStageCardProps {
   stageName: string
@@ -46,7 +48,8 @@ interface CurrentStageCardProps {
   jobTitle?: string
   enteredStageAt?: string | null
   stageWindowStartAt?: string | null
-  onSchedule?: () => void
+  /** Opens the Schedule sheet at this stage; with a user id, only with that person (Add interview). */
+  onSchedule?: (withUserId?: string) => void
   onReschedule?: (bookingId: string) => void
   scorecardsSubmittedCount?: number
   /** Home-task stages: opens the composer with the home task email. */
@@ -58,6 +61,14 @@ function daysSince(iso?: string | null): number | null {
   const d = new Date(iso).getTime()
   if (Number.isNaN(d)) return null
   return Math.max(0, Math.floor((Date.now() - d) / 86_400_000))
+}
+
+type StageBooking = NonNullable<ReturnType<typeof useStageBookings>['data']>[number]
+
+function bookingMinutes(b: StageBooking): number | null {
+  if (!b.scheduled_start || !b.scheduled_end) return null
+  const m = Math.round((new Date(b.scheduled_end as string).getTime() - new Date(b.scheduled_start as string).getTime()) / 60000)
+  return Number.isFinite(m) && m > 0 ? m : null
 }
 
 function fmtMonth(d: Date) {
@@ -175,6 +186,15 @@ function InterviewStageCard({
       : null,
   )
 
+  // Every interview still ahead at this stage, soonest first (Add interview, 2026-12-28:
+  // a stage can hold several, each with its own menu).
+  const upcomingBookings = useMemo(() => {
+    const now = Date.now()
+    return (bookings || [])
+      .filter(b => new Date(b.scheduled_start as string).getTime() >= now)
+      .sort((a, b) => new Date(a.scheduled_start as string).getTime() - new Date(b.scheduled_start as string).getTime())
+  }, [bookings])
+
   const nextBooking = useMemo(() => {
     if (!bookings || bookings.length === 0) return null
     const now = Date.now()
@@ -203,25 +223,11 @@ function InterviewStageCard({
   const inDays = daysSince(enteredStageAt)
   const startedLabel = fmtStarted(enteredStageAt)
 
-  let nextEventDate: Date | null = null
-  if (nextBooking?.scheduled_start) {
-    const d = new Date(nextBooking.scheduled_start as string)
-    if (!Number.isNaN(d.getTime())) nextEventDate = d
-  }
-
-  const durationMin = nextBooking?.scheduled_start && nextBooking?.scheduled_end
-    ? Math.round((new Date(nextBooking.scheduled_end as string).getTime() - new Date(nextBooking.scheduled_start as string).getTime()) / 60000)
-    : null
-
-  const eventTimeLabel = nextEventDate
-    ? `${nextEventDate.toLocaleDateString(undefined, { weekday: 'short' })} · ${nextEventDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}${durationMin ? ` · ${durationMin} min` : ''}`
-    : null
-
-  // --- Menu open state (one at a time) ---
-  const [openMenu, setOpenMenu] = useState<null | 'link' | 'event'>(null)
+  // --- Menu open state (one at a time): the link menu or one interview's menu ---
+  const [openMenu, setOpenMenu] = useState<null | 'link' | `event:${string}`>(null)
+  const [addOpen, setAddOpen] = useState(false)
   // C10/C11: the confirms are the shared dialog now; focus goes back to the trigger.
   const linkTriggerRef = useRef<HTMLButtonElement>(null)
-  const eventTriggerRef = useRef<HTMLButtonElement>(null)
   const [linkFlash, setLinkFlash] = useState<null | 'copied' | 'renewed'>(null)
   const [flash, setFlash] = useState<string | null>(null)
   const [busy, setBusy] = useState<'copy' | 'share' | 'renew' | 'cancel' | null>(null)
@@ -311,12 +317,14 @@ function InterviewStageCard({
     closeMenus()
   }
 
-  const handleCopyInviteDetails = async () => {
-    if (!nextBooking || !nextEventDate) { closeMenus(); return }
-    const title = (nextBooking as any).title || (nextBooking as any).event_title || `${stageName} — ${candidateName ?? 'Candidate'}`
-    const when = `${nextEventDate.toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
-    const loc = (nextBooking as any).google_meet_link || (nextBooking as any).meeting_location || (nextBooking as any).meeting_type || ''
-    const lines = [title, when, durationMin ? `${durationMin} min` : '', loc].filter(Boolean)
+  const handleCopyInviteDetails = async (booking: StageBooking) => {
+    const start = new Date(booking.scheduled_start as string)
+    if (Number.isNaN(start.getTime())) { closeMenus(); return }
+    const title = (booking as any).title || (booking as any).event_title || `${stageName} — ${candidateName ?? 'Candidate'}`
+    const when = `${start.toLocaleString(undefined, { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+    const loc = (booking as any).google_meet_link || (booking as any).meeting_location || (booking as any).meeting_type || ''
+    const minutes = bookingMinutes(booking)
+    const lines = [title, when, minutes ? `${minutes} min` : '', loc].filter(Boolean)
     const ok = await copyToClipboardSilent(lines.join('\n'))
     toast({ title: ok ? 'Invite details copied' : 'Copy failed', description: ok ? undefined : 'Please try again.' })
     closeMenus()
@@ -329,19 +337,19 @@ function InterviewStageCard({
 
   // C10 (Block B §16, Pattern 1): cancel-booking emails the candidate, the lead
   // interviewer and any guests, and deletes the Google event the panel is on.
-  const handleCancelEvent = async () => {
-    if (!nextBooking) return
+  const handleCancelEvent = async (booking: StageBooking, trigger: HTMLButtonElement | null) => {
     closeMenus()
-    eventTriggerRef.current?.focus()
+    trigger?.focus()
     const name = (candidateName || '').trim()
     const first = firstName || 'The candidate'
-    const panel = (nextBooking.interviewers || []) as Array<{ first_name: string | null; last_name: string | null; email: string | null; is_primary?: boolean }>
+    const panel = (booking.interviewers || []) as Array<{ first_name: string | null; last_name: string | null; email: string | null; is_primary?: boolean }>
     const lead = panel.find((i) => i.is_primary) ?? panel[0]
     const leadName = lead ? [lead.first_name, lead.last_name].filter(Boolean).join(' ').trim() || lead.email || 'the interviewer' : null
-    const when = nextEventDate
-      ? nextEventDate.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    const startAt = new Date(booking.scheduled_start as string)
+    const when = !Number.isNaN(startAt.getTime())
+      ? startAt.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       : null
-    const what = (nextBooking as any).title || `${stageName} interview`
+    const what = (booking as any).title || `${stageName} interview`
     const emailed = panel.length > 1
       ? `${first}, ${leadName} and any guests are emailed, and the event comes off Google Calendar for all ${panel.length} panelists.`
       : leadName
@@ -359,7 +367,7 @@ function InterviewStageCard({
     try {
       const { error } = await supabase.functions.invoke('cancel-booking', {
         body: {
-          booking_id: nextBooking.id,
+          booking_id: booking.id,
           reason: 'Cancelled from candidate profile',
         },
       })
@@ -380,17 +388,14 @@ function InterviewStageCard({
     ? contextualLink.replace(/^https?:\/\//, '')
     : ''
 
+  // Schedule until the stage has an interview; after that, Add interview (another
+  // interview at this stage with someone else). Reschedule is in each interview's menu.
   const rightButton = () => {
     if (!isInterviewStage) return null
-    if (hasUpcoming && nextBooking?.id && onReschedule) {
+    if ((bookings?.length ?? 0) > 0) {
       return (
-        <Button
-          variant="secondary"
-          size="md"
-          icon={CalendarClock}
-          onClick={() => onReschedule(nextBooking.id as string)}
-        >
-          Reschedule
+        <Button variant="secondary" size="md" icon={CalendarPlus} onClick={() => setAddOpen(true)}>
+          Add interview
         </Button>
       )
     }
@@ -404,10 +409,86 @@ function InterviewStageCard({
     return null
   }
 
+  const renderEventMenu = (booking: StageBooking) => {
+    const key = `event:${booking.id}` as const
+    return (
+      <div className="relative">
+        <IconTip label="Event options">
+        <button
+          type="button"
+          aria-label="Event options"
+          data-event-menu={booking.id}
+          className="h-6 w-6 -mr-1 -mt-1 rounded-md text-[#8B8F9E] hover:bg-[#F1F0EC] flex items-center justify-center transition-colors"
+          onClick={() => setOpenMenu(openMenu === key ? null : key)}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+        </IconTip>
+        {openMenu === key && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={closeMenus} />
+            <div className={cn(menuPanelCls, 'right-0 w-[210px]')}>
+              {onReschedule && (
+                <MenuItem
+                  icon={CalendarClock}
+                  label="Reschedule"
+                  onClick={() => { onReschedule(booking.id as string); closeMenus() }}
+                />
+              )}
+              <MenuItem icon={Copy} label="Copy invite details" onClick={() => void handleCopyInviteDetails(booking)} />
+              <MenuItem icon={ExternalLink} label="Open in calendar" onClick={handleOpenInCalendar} />
+              <div className="my-1 border-t border-[#F1F0EC]" />
+              <MenuItem
+                icon={CalendarX}
+                label="Cancel interview"
+                danger
+                disabled={busy === 'cancel'}
+                onClick={() => {
+                  const trigger = document.querySelector<HTMLButtonElement>(`[data-event-menu="${booking.id}"]`)
+                  void handleCancelEvent(booking, trigger)
+                }}
+              />
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
+
+  const renderEvent = (booking: StageBooking) => {
+    const start = new Date(booking.scheduled_start as string)
+    const minutes = bookingMinutes(booking)
+    const label = `${start.toLocaleDateString(undefined, { weekday: 'short' })} · ${start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}${minutes ? ` · ${minutes} min` : ''}`
+    const lead = (booking.interviewers || []).find(i => i.is_primary) ?? booking.interviewers?.[0]
+    const leadName = lead ? [lead.first_name, lead.last_name].filter(Boolean).join(' ').trim() || lead.email || '' : ''
+    return (
+      <div key={booking.id as string} className="flex items-start gap-[9px]">
+        <div className="flex flex-col items-center justify-center bg-text-primary text-white rounded-[9px] h-[38px] w-[38px] shrink-0">
+          <span className="font-poppins text-[9px] font-semibold tracking-[0.08em] opacity-80 leading-none">
+            {fmtMonth(start)}
+          </span>
+          <span className="font-poppins font-bold text-[15px] leading-none mt-[3px]">
+            {start.getDate()}
+          </span>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="font-inter font-medium text-[12.5px] text-text-primary truncate">
+            {(booking as any).title || (booking as any).event_title || `${stageName}`}
+          </div>
+          <div className="mt-px text-[11px] text-[#5A6072] font-inter truncate">
+            {label}{leadName && upcomingBookings.length > 1 ? ` · with ${leadName}` : ''}
+          </div>
+        </div>
+        {renderEventMenu(booking)}
+      </div>
+    )
+  }
+
   return (
     <section className="bg-white border border-virgilio-border rounded-2xl shadow-sm p-5 sm:p-6">
-      <div className="flex items-start justify-between gap-3 mb-4">
-        <div className="min-w-0">
+      {/* The actions wrap under the title when both don't fit (phones). */}
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <div className="min-w-0 flex-1 basis-[200px]">
           <h3 className="font-poppins font-semibold text-[15px] tracking-[-0.01em] text-text-primary truncate">
             Current stage · {stageName}
           </h3>
@@ -497,65 +578,15 @@ function InterviewStageCard({
 
       {isInterviewStage ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {/* NEXT EVENT */}
+          {/* NEXT EVENT: every interview still ahead at this stage */}
           <div className="rounded-[9px] bg-[#FAFAF7] p-3 relative">
-            <div className="flex items-start justify-between gap-2 mb-1.5">
-              <div className="font-poppins font-semibold text-[10.5px] uppercase tracking-[0.06em] text-[hsl(var(--menu-group-color))]">
-                Next event
-              </div>
-              {nextEventDate && nextBooking && hasUpcoming && (
-                <div className="relative">
-                  <IconTip label="Event options">
-                  <button
-                    ref={eventTriggerRef}
-                    type="button"
-                    aria-label="Event options"
-                    className="h-6 w-6 -mr-1 -mt-1 rounded-md text-[#8B8F9E] hover:bg-[#F1F0EC] flex items-center justify-center transition-colors"
-                    onClick={() => setOpenMenu(openMenu === 'event' ? null : 'event')}
-                  >
-                    <MoreHorizontal className="h-4 w-4" />
-                  </button>
-                  </IconTip>
-                  {openMenu === 'event' && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={closeMenus} />
-                      <div className={cn(menuPanelCls, 'right-0 w-[210px]')}>
-                        <MenuItem
-                          icon={CalendarClock}
-                          label="Reschedule"
-                          onClick={() => { onReschedule?.(nextBooking.id as string); closeMenus() }}
-                        />
-                        <MenuItem icon={Copy} label="Copy invite details" onClick={handleCopyInviteDetails} />
-                        <MenuItem icon={ExternalLink} label="Open in calendar" onClick={handleOpenInCalendar} />
-                        <div className="my-1 border-t border-[#F1F0EC]" />
-                        <MenuItem icon={CalendarX} label="Cancel interview" danger onClick={() => void handleCancelEvent()} disabled={busy === 'cancel'} />
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
+            <div className="font-poppins font-semibold text-[10.5px] uppercase tracking-[0.06em] text-[hsl(var(--menu-group-color))] mb-1.5">
+              {upcomingBookings.length > 1 ? `Coming up · ${upcomingBookings.length}` : 'Next event'}
             </div>
 
-            {nextEventDate && nextBooking && hasUpcoming ? (
-              <div className="flex items-start gap-[9px]">
-                <div className="flex flex-col items-center justify-center bg-text-primary text-white rounded-[9px] h-[38px] w-[38px] shrink-0">
-                  <span className="font-poppins text-[9px] font-semibold tracking-[0.08em] opacity-80 leading-none">
-                    {fmtMonth(nextEventDate)}
-                  </span>
-                  <span className="font-poppins font-bold text-[15px] leading-none mt-[3px]">
-                    {nextEventDate.getDate()}
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="font-inter font-medium text-[12.5px] text-text-primary truncate">
-                    {(nextBooking as any).title || (nextBooking as any).event_title || `${stageName}`}
-                  </div>
-                  {eventTimeLabel && (
-                    <div className="mt-px text-[11px] text-[#5A6072] font-inter">
-                      {eventTimeLabel}
-                    </div>
-                  )}
-                </div>
+            {upcomingBookings.length > 0 ? (
+              <div className="space-y-2.5">
+                {upcomingBookings.map(renderEvent)}
               </div>
             ) : (
               <div className="flex items-start gap-[9px]">
@@ -566,10 +597,10 @@ function InterviewStageCard({
                   <div className="font-inter font-medium text-[12.5px] text-[#5A6072]">
                     No event scheduled
                   </div>
-                  {onSchedule && (
+                  {onSchedule && (bookings?.length ?? 0) === 0 && (
                     <button
                       type="button"
-                      onClick={onSchedule}
+                      onClick={() => onSchedule()}
                       className="mt-1 font-inter font-semibold text-[11.5px] text-[#6F3FF5] hover:text-[#5B21B6] transition-colors"
                     >
                       Schedule one →
@@ -628,6 +659,23 @@ function InterviewStageCard({
         <div className="rounded-[9px] bg-[#FAFAF7] p-3 text-[13px] text-text-secondary font-poppins">
           This stage doesn't require interviews. Use the actions on the right to advance the candidate when ready.
         </div>
+      )}
+
+      {isInterviewStage && (
+        <AddInterviewDialog
+          open={addOpen}
+          onOpenChange={setAddOpen}
+          jobId={jobId}
+          jhsId={jhsId}
+          candidateId={candidateId}
+          associationId={associationId}
+          candidateName={candidateName}
+          candidateEmail={candidateEmail}
+          jobTitle={jobTitle}
+          stageName={stageName}
+          interviews={(bookings || []).map(b => ({ scheduled_start: b.scheduled_start as string, interviewers: b.interviewers || [] }))}
+          onSchedule={onSchedule ? (userId) => onSchedule(userId) : undefined}
+        />
       )}
 
       {nextBooking && (

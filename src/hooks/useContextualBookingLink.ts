@@ -21,6 +21,10 @@ interface UseContextualBookingLinkParams {
   candidateEmail?: string;
   jobTitle?: string;
   stageName?: string;
+  /** Add interview (2026-12-28): the link is this person's booking page instead of
+   *  the stage's interviewer's (or yours). No fallback: without an active booking
+   *  page of theirs there is no link. */
+  hostUserId?: string | null;
 }
 
 type AssignedInterviewerBooking = {
@@ -36,7 +40,7 @@ export function useContextualBookingLink(params: UseContextualBookingLinkParams 
 
   const { data: assignedInterviewer, isLoading: isLoadingAssignedInterviewer } = useQuery({
     queryKey: ['assigned-interviewer-booking-config', params?.jhsId],
-    enabled: !!params?.jhsId,
+    enabled: !!params?.jhsId && !params?.hostUserId,
     queryFn: async (): Promise<AssignedInterviewerBooking | null> => {
       if (!params?.jhsId) return null;
 
@@ -106,12 +110,39 @@ export function useContextualBookingLink(params: UseContextualBookingLinkParams 
     },
   });
 
+  const hostUserId = params?.hostUserId ?? null;
+  const { data: hostBooking, isLoading: isLoadingHost } = useQuery({
+    queryKey: ['host-booking-config', hostUserId],
+    enabled: !!hostUserId,
+    queryFn: async (): Promise<AssignedInterviewerBooking | null> => {
+      const [{ data: cfg, error }, { data: profile }] = await Promise.all([
+        supabase
+          .from('booking_configurations')
+          .select('id, user_id, short_code, display_name, is_active')
+          .eq('user_id', hostUserId!)
+          .eq('is_active', true)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+        supabase.from('profiles').select('first_name, last_name').eq('user_id', hostUserId!).maybeSingle(),
+      ]);
+      if (error) throw error;
+      if (!cfg) return null;
+      const fullName = `${profile?.first_name || ''} ${profile?.last_name || ''}`.trim();
+      return { bookingConfig: cfg as BookingConfig, fullName: fullName || null, displayName: null };
+    },
+  });
+
+  // The link's person: the one asked for, else the stage's interviewer, else you.
+  const owner = hostUserId ? hostBooking ?? null : assignedInterviewer ?? null;
+
   // Get the active config (assigned interviewer's or user's)
   const activeConfig = useMemo(() => {
+    if (hostUserId) return hostBooking?.bookingConfig?.short_code ? hostBooking.bookingConfig : null;
     return assignedInterviewer?.bookingConfig?.short_code
       ? assignedInterviewer.bookingConfig
       : config;
-  }, [assignedInterviewer?.bookingConfig, config]);
+  }, [hostUserId, hostBooking?.bookingConfig, assignedInterviewer?.bookingConfig, config]);
 
   // Build the context object - use primitive values to prevent infinite loop
   const context = useMemo<BookingContext | null>(() => {
@@ -271,8 +302,8 @@ export function useContextualBookingLink(params: UseContextualBookingLinkParams 
       if (success) {
         toast({
           title: 'Link Copied',
-          description: assignedInterviewer?.displayName || assignedInterviewer?.fullName
-            ? `Booking link for ${assignedInterviewer.displayName || assignedInterviewer.fullName} copied to clipboard.`
+          description: owner?.displayName || owner?.fullName
+            ? `Booking link for ${owner.displayName || owner.fullName} copied to clipboard.`
             : 'Booking link copied to clipboard. Share it with the candidate.',
         });
         if (params) {
@@ -303,7 +334,7 @@ export function useContextualBookingLink(params: UseContextualBookingLinkParams 
       });
       return false;
     }
-  }, [assignedInterviewer?.displayName, assignedInterviewer?.fullName, contextualLink, context, activeConfig?.short_code, tokenStatus.status, shortToken, params?.jobId, params?.candidateId, params?.associationId, params?.jhsId, queryClient]);
+  }, [owner?.displayName, owner?.fullName, contextualLink, context, activeConfig?.short_code, tokenStatus.status, shortToken, params?.jobId, params?.candidateId, params?.associationId, params?.jhsId, queryClient]);
 
 
   const renewLink = useCallback(async (): Promise<string | null> => {
@@ -384,14 +415,15 @@ export function useContextualBookingLink(params: UseContextualBookingLinkParams 
     copyToClipboard,
     shareLink,
     renewLink,
-    hasBookingConfig:
-      (!!assignedInterviewer?.bookingConfig?.short_code && assignedInterviewer.bookingConfig.is_active) ||
-      (!!config?.short_code && config?.is_active),
+    hasBookingConfig: hostUserId
+      ? !!hostBooking?.bookingConfig?.short_code
+      : (!!assignedInterviewer?.bookingConfig?.short_code && assignedInterviewer.bookingConfig.is_active) ||
+        (!!config?.short_code && config?.is_active),
     hasAssignedBookingConfig: !!assignedInterviewer?.bookingConfig?.short_code,
     hasUserBookingConfig: !!config?.short_code && config?.is_active,
-    linkOwnerName: assignedInterviewer?.displayName || assignedInterviewer?.fullName || null,
+    linkOwnerName: owner?.displayName || owner?.fullName || null,
     usingAssignedInterviewer: !!assignedInterviewer?.bookingConfig?.short_code,
-    isLoading: isLoadingUserConfig || isLoadingAssignedInterviewer || isCreatingToken,
+    isLoading: (hostUserId ? isLoadingHost : isLoadingUserConfig || isLoadingAssignedInterviewer) || isCreatingToken,
     tokenStatus,
   };
 }
