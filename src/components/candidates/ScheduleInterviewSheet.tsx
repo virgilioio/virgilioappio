@@ -73,7 +73,7 @@ import { zodResolver } from '@/lib/zodResolver';
 import * as z from 'zod';
 import { Form } from '@/components/ui/form';
 import { cn } from '@/lib/utils';
-import { SegmentLayer, useSegmentLayer } from '@/components/ui/segmented';
+import { GoogleMeetLogo } from '@/components/icons/GoogleMeetLogo';
 import { confirmDestructive } from '@/components/ui/confirm-dialog';
 
 const formSchema = z.object({
@@ -105,6 +105,24 @@ interface ScheduleInterviewSheetProps {
   withUserId?: string | null;
 }
 
+type LocationKind = 'video' | 'phone' | 'onsite';
+const LOCATION_KINDS: LocationKind[] = ['video', 'phone', 'onsite'];
+const LOCATIONS: Record<LocationKind, { label: string; hint: string }> = {
+  video: { label: 'Video call', hint: 'Google Meet' },
+  phone: { label: 'Phone', hint: "We'll dial out" },
+  onsite: { label: 'On-site', hint: 'Address optional' },
+};
+/** A video call is Google Meet, so it carries Google's own icon. */
+const locationIcon = (kind: LocationKind, size: number) => {
+  if (kind === 'video') return <GoogleMeetLogo size={size} alt="" />;
+  const Icon = kind === 'phone' ? Phone : MapPin;
+  return <Icon size={size} strokeWidth={1.6} className="shrink-0 text-virgilio-muted" aria-hidden />;
+};
+
+const DURATIONS = [15, 30, 45, 60, 90];
+/** The usual lengths, plus the one set by dragging the block's edge. */
+const durationOptions = (current: number) =>
+  DURATIONS.includes(current) ? DURATIONS : [...DURATIONS, current].sort((a, b) => a - b);
 
 interface StageInterviewer {
   id: string;
@@ -625,9 +643,7 @@ export function ScheduleInterviewSheet({
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
   const [selectedSlot, setSelectedSlot] = useState<{ start: string; end: string } | null>(null);
   const [selectedDuration, setSelectedDuration] = useState<number>(30);
-  const durationSegRef = useSegmentLayer<HTMLDivElement>();
-  const [bufferMinutes, setBufferMinutes] = useState<number>(0);
-  const [formatOption, setFormatOption] = useState<'video' | 'phone' | 'onsite'>('video');
+  const [formatOption, setFormatOption] = useState<LocationKind>('video');
   const [siteAddress, setSiteAddress] = useState('');
   const [guestEmails, setGuestEmails] = useState<string[]>([]);
   const [inviteSubject, setInviteSubject] = useState('');
@@ -1351,243 +1367,188 @@ export function ScheduleInterviewSheet({
                 </SectionCard>
 
                 <SectionCard
-                  label="WHEN"
+                  label="WHERE & WHEN"
                   rightSlot={
                     <Badge tone="green" dot pulse size="sm">
                       Live check
                     </Badge>
                   }
                 >
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label className="text-form-label text-virgilio-muted">Date</Label>
-                      <DatePickerVirgilio
-                        value={selectedDate || undefined}
-                        onChange={(d) => {
-                          setSelectedDate(d);
-                          setSelectedSlot(null);
-                        }}
-                        minDate={new Date()}
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-form-label text-virgilio-muted">Time zone</Label>
-                      <TimezonePicker
-                        value={scheduleZone}
-                        onChange={handleZoneChange}
-                        detected={browserZone}
-                        className="h-[var(--input-height)] rounded-brand text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className="text-form-label text-virgilio-muted">Pick a time</Label>
-                    <DayTimeGrid
-                      dayKey={dayKey}
-                      timeZone={scheduleZone}
-                      panelists={gridPanelists}
-                      durationMinutes={selectedDuration}
-                      selectedStartMin={selectedStartMin}
-                      onSelectStartMin={(m) => setSelectionFrom(m)}
-                      onDurationChange={handleDurationChange}
-                      onShiftDay={shiftDay}
-                      canGoBack={!!dayKey && dayKey > todayKey}
-                      isLoading={isLoadingAvailability || loadingOldBooking}
-                      originStartMin={originWindow?.startMin ?? null}
-                      originDurationMinutes={originWindow?.duration ?? null}
-                    />
-                    {gridPanelists.length > 0 && !isLoadingAvailability && (
-                      <p className="text-body-xs text-virgilio-muted">
-                        {panelFree.length === 0
-                          ? 'No time this day when the whole panel is free in their working hours.'
-                          : `${panelFree.length} ${panelFree.length === 1 ? 'time' : 'times'} this day when the whole panel is free in their working hours.`}{' '}
-                        You can still book any time, even over a busy time.
-                      </p>
-                    )}
-
-                    {/* Overlap notice — informational only, never gates submit */}
-                    <div
-                      className="flex items-center gap-2 rounded-[9px] border"
-                      style={{
-                        padding: '9px 12px',
-                        background: overlaps.length ? '#FFFBEB' : '#F6F2FF',
-                        borderColor: overlaps.length ? '#FDE68A' : '#EDE4FF',
-                      }}
-                    >
-                      {overlaps.length ? (
-                        <Layers className="h-3.5 w-3.5 shrink-0" style={{ color: '#B45309' }} />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: '#6F3FF5' }} />
-                      )}
-                      <p
-                        className="text-[11.5px] font-inter min-w-0 flex-1"
-                        style={{ color: overlaps.length ? '#92400E' : '#5B2FD1' }}
-                      >
-                        {selectedSlot && dayKey && selectedStartMin !== null ? (
-                          <>
-                            <span className="font-semibold tabular-nums">
-                              {minuteLabel(dayKey, selectedStartMin, scheduleZone)} –{' '}
-                              {minuteLabel(dayKey, selectedStartMin + selectedDuration, scheduleZone)}{' '}
-                              {zoneAbbr(scheduleZone, selectedSlot.start)}
-                            </span>
-                            {elsewhere.length > 0 && (
-                              <span className="tabular-nums">
-                                {' '}
-                                · {elsewhere.map((e) => `${e.time} for ${e.name}`).join(', ')}
-                              </span>
-                            )}
-                            {overlaps.length ? (
-                              <>
-                                {' '}
-                                · overlaps{' '}
-                                {overlaps.map((o) => `${o.name}'s ${o.title}`).join(' and ')}. You
-                                can still book it — Gio flags the overlap in the invite.
-                              </>
-                            ) : (
-                              <> · everyone on the panel is free.</>
-                            )}
-                          </>
-                        ) : (
-                          'Click the day grid to place the interview.'
-                        )}
-                      </p>
-                      {overlaps.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={jumpToFreeSlot}
-                          className="shrink-0 bg-white rounded-[7px] px-2 text-[11px] font-inter font-medium"
-                          style={{ height: 24, border: '1px solid #FDE68A', color: '#92400E' }}
-                        >
-                          Use a free slot
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-virgilio-border/70">
-                    <div className="space-y-1.5">
-                      <Label className="text-form-label text-virgilio-muted">Duration</Label>
-                      <div
-                        ref={durationSegRef}
-                        className="gio-seg flex items-center rounded-lg bg-[#ECEAE2]"
-                        style={{ gap: 2, padding: 2 }}
-                      >
-                        {[15, 30, 45, 60, 90].map((d) => {
-                          const active = selectedDuration === d;
-                          return (
-                            <button
-                              key={d}
-                              type="button"
-                              data-seg-option
-                              data-active={active || undefined}
-                              onClick={() => handleDurationChange(d)}
-                              style={{ flex: 1, minWidth: 0 }}
-                              className={cn(
-                                'h-7 rounded-md text-[12px] font-poppins transition-colors',
-                                active
-                                  ? 'bg-transparent font-semibold text-[#1F2230]'
-                                  : 'bg-transparent font-medium text-[#5A6072] hover:text-[#1F2230]',
-                              )}
+                  {/* The fields on the left, the day on the right; the summary sits under the
+                      fields on a computer and under the calendar on a phone. */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-[234px_minmax(0,1fr)] sm:grid-rows-[auto_1fr]">
+                    <div className="min-w-0 space-y-3">
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-[minmax(0,1fr)_92px] gap-2">
+                          <div className="flex min-w-0 flex-col gap-1.5">
+                            <Label className="text-form-label text-virgilio-muted">
+                              Location <span className="text-destructive">*</span>
+                            </Label>
+                            <Select
+                              value={formatOption}
+                              onValueChange={(v) => setFormatOption(v as LocationKind)}
                             >
-                              {d}m
-                            </button>
-                          );
-                        })}
-                        <SegmentLayer fill="#fff" shadow="0 1px 2px rgba(13,13,9,.12)" />
+                              <SelectTrigger aria-label="Location">
+                                <SelectValue>
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    {locationIcon(formatOption, 16)}
+                                    <span className="truncate">{LOCATIONS[formatOption].label}</span>
+                                  </span>
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                {LOCATION_KINDS.map((kind) => (
+                                  <SelectItem key={kind} value={kind} textValue={LOCATIONS[kind].label}>
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      {locationIcon(kind, 20)}
+                                      {LOCATIONS[kind].label}
+                                      <span className="text-[12px] text-virgilio-muted">
+                                        {LOCATIONS[kind].hint}
+                                      </span>
+                                    </span>
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="flex min-w-0 flex-col gap-1.5">
+                            <Label className="text-form-label text-virgilio-muted">Duration</Label>
+                            <Select
+                              value={String(selectedDuration)}
+                              onValueChange={(v) => handleDurationChange(parseInt(v))}
+                            >
+                              <SelectTrigger aria-label="Duration" className="px-2.5 tabular-nums">
+                                <SelectValue>{selectedDuration} min</SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                {durationOptions(selectedDuration).map((d) => (
+                                  <SelectItem key={d} value={String(d)}>
+                                    {d} min
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        {formatOption === 'onsite' && (
+                          <Input
+                            aria-label="Address"
+                            value={siteAddress}
+                            onChange={(e) => setSiteAddress(e.target.value)}
+                            placeholder="Address, e.g. 228 Park Ave, NYC"
+                            className="h-[var(--input-height)] rounded-brand"
+                          />
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label className="text-form-label text-virgilio-muted">Date</Label>
+                        <DatePickerVirgilio
+                          value={selectedDate || undefined}
+                          onChange={(d) => {
+                            setSelectedDate(d);
+                            setSelectedSlot(null);
+                          }}
+                          minDate={new Date()}
+                          className="!h-[var(--input-height)] !min-h-0 w-full rounded-brand !py-0"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label className="text-form-label text-virgilio-muted">Time zone</Label>
+                        <TimezonePicker
+                          value={scheduleZone}
+                          onChange={handleZoneChange}
+                          detected={browserZone}
+                          className="h-[var(--input-height)] rounded-brand text-sm"
+                        />
                       </div>
                     </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-form-label text-virgilio-muted">Buffer time</Label>
-                      <Select
-                        value={bufferMinutes.toString()}
-                        onValueChange={(v) => setBufferMinutes(parseInt(v))}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="0">No buffer</SelectItem>
-                          <SelectItem value="5">5 minutes</SelectItem>
-                          <SelectItem value="10">10 minutes</SelectItem>
-                          <SelectItem value="15">15 minutes</SelectItem>
-                          <SelectItem value="30">30 minutes</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </SectionCard>
 
-                <SectionCard label="LOCATION">
-                  <div className="space-y-1.5">
-                    <Label className="text-form-label text-virgilio-muted">
-                      Format <span className="text-destructive">*</span>
-                    </Label>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      {(
-                        [
-                          {
-                            value: 'video' as const,
-                            label: 'Video call',
-                            sub: 'Google Meet · auto-generated',
-                            Icon: Video,
-                          },
-                          {
-                            value: 'phone' as const,
-                            label: 'Phone',
-                            sub: "We'll dial out",
-                            Icon: Phone,
-                          },
-                          {
-                            value: 'onsite' as const,
-                            label: 'On-site',
-                            sub: 'Address optional',
-                            Icon: MapPin,
-                          },
-                        ]
-                      ).map((opt) => {
-                        const active = formatOption === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => setFormatOption(opt.value)}
-                            className={cn(
-                              'text-left rounded-xl border p-3.5 transition-all',
-                              active
-                                ? 'border-virgilio-purple ring-1 ring-virgilio-purple/30 bg-[hsl(var(--badge-lilac))]/40'
-                                : 'border-virgilio-border bg-white hover:bg-[#FAFAF7]',
-                            )}
-                          >
-                            <opt.Icon
-                              className={cn(
-                                'h-4 w-4 mb-2',
-                                active ? 'text-virgilio-purple' : 'text-virgilio-muted',
-                              )}
-                            />
-                            <div className="text-[13px] font-poppins font-medium text-virgilio-text">
-                              {opt.label}
-                            </div>
-                            <div className="text-[12px] font-inter text-virgilio-muted mt-0.5">
-                              {opt.sub}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {formatOption === 'onsite' && (
-                    <div className="space-y-1.5">
-                      <Label className="text-form-label text-virgilio-muted">Address</Label>
-                      <Input
-                        value={siteAddress}
-                        onChange={(e) => setSiteAddress(e.target.value)}
-                        placeholder="e.g. 228 Park Ave, NYC"
+                    <div className="min-w-0 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+                      <DayTimeGrid
+                        dayKey={dayKey}
+                        timeZone={scheduleZone}
+                        panelists={gridPanelists}
+                        durationMinutes={selectedDuration}
+                        selectedStartMin={selectedStartMin}
+                        onSelectStartMin={(m) => setSelectionFrom(m)}
+                        onDurationChange={handleDurationChange}
+                        onShiftDay={shiftDay}
+                        canGoBack={!!dayKey && dayKey > todayKey}
+                        isLoading={isLoadingAvailability || loadingOldBooking}
+                        originStartMin={originWindow?.startMin ?? null}
+                        originDurationMinutes={originWindow?.duration ?? null}
                       />
                     </div>
-                  )}
+
+                    <div className="min-w-0 space-y-2 sm:col-start-1 sm:row-start-2 sm:self-end">
+                      {gridPanelists.length > 0 && !isLoadingAvailability && (
+                        <p className="mb-0 text-body-xs text-virgilio-muted">
+                          {panelFree.length === 0
+                            ? 'No time this day when the whole panel is free in their working hours.'
+                            : `${panelFree.length} ${panelFree.length === 1 ? 'time' : 'times'} this day when the whole panel is free in their working hours.`}{' '}
+                          You can still book any time, even over a busy time.
+                        </p>
+                      )}
+
+                      {/* Overlap notice — informational only, never gates submit */}
+                      <div
+                        className="flex flex-wrap items-start gap-x-2 gap-y-1.5 rounded-[9px] border"
+                        style={{
+                          padding: '9px 12px',
+                          background: overlaps.length ? '#FFFBEB' : '#F6F2FF',
+                          borderColor: overlaps.length ? '#FDE68A' : '#EDE4FF',
+                        }}
+                      >
+                        {overlaps.length ? (
+                          <Layers className="h-3.5 w-3.5 mt-px shrink-0" style={{ color: '#B45309' }} />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 mt-px shrink-0" style={{ color: '#6F3FF5' }} />
+                        )}
+                        <p
+                          className="mb-0 text-[11.5px] leading-4 font-inter min-w-0 flex-[1_0_calc(100%-22px)]"
+                          style={{ color: overlaps.length ? '#92400E' : '#5B2FD1' }}
+                        >
+                          {selectedSlot && dayKey && selectedStartMin !== null ? (
+                            <>
+                              <span className="font-semibold tabular-nums">
+                                {minuteLabel(dayKey, selectedStartMin, scheduleZone)} –{' '}
+                                {minuteLabel(dayKey, selectedStartMin + selectedDuration, scheduleZone)}{' '}
+                                {zoneAbbr(scheduleZone, selectedSlot.start)}
+                              </span>
+                              {elsewhere.length > 0 && (
+                                <span className="tabular-nums">
+                                  {' '}
+                                  · {elsewhere.map((e) => `${e.time} for ${e.name}`).join(', ')}
+                                </span>
+                              )}
+                              {overlaps.length ? (
+                                <>
+                                  {' '}
+                                  · overlaps{' '}
+                                  {overlaps.map((o) => `${o.name}'s ${o.title}`).join(' and ')}. You
+                                  can still book it — Gio flags the overlap in the invite.
+                                </>
+                              ) : (
+                                <> · everyone on the panel is free.</>
+                              )}
+                            </>
+                          ) : (
+                            'Click the day grid to place the interview.'
+                          )}
+                        </p>
+                        {overlaps.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={jumpToFreeSlot}
+                            className="ml-[22px] shrink-0 bg-white rounded-[7px] px-2 text-[11px] font-inter font-medium"
+                            style={{ height: 24, border: '1px solid #FDE68A', color: '#92400E' }}
+                          >
+                            Use a free slot
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </SectionCard>
 
                 <SectionCard
