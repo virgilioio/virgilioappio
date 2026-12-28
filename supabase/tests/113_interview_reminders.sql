@@ -1,4 +1,4 @@
--- The reminder the day before an interview (20261228230000_interview_reminders).
+-- The reminder the day before an interview (20261228203044_interview_reminders).
 -- Runs on one real booking inside a transaction that always rolls back (the raise at the
 -- end undoes everything; nothing is emailed). Expected:
 --   30h:0 23h:2 panel:3, three claimed rows, again:0 retry:2 cancelled:0 declined:0 auth:falsefalse
