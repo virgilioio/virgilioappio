@@ -160,7 +160,7 @@ export function BookingDetailsDialog({
     const ok = await confirmDestructive({
       icon: CalendarX,
       title: `Cancel the ${what} with ${name}?`,
-      description: `${when}. ${first} and you get a cancellation email, and the calendar event is cancelled. It stays in the history as cancelled. This can\u2019t be undone.`,
+      description: `${when}. ${booking.candidate_email ? `${first} and you get` : 'You get'} a cancellation email, and the calendar event is cancelled. It stays in the history as cancelled. This can\u2019t be undone.`,
       confirmLabel: `Cancel ${what}`,
       cancelLabel: `Keep ${what}`,
     })
@@ -380,12 +380,16 @@ export function BookingDetailsDialog({
                   <Mail className="h-4 w-4 mt-1 text-muted-foreground" />
                   <div>
                     <p className="text-sm font-medium">Email</p>
-                    <a
-                      href={`mailto:${booking.candidate_email}`}
-                      className="text-sm text-primary hover:underline"
-                    >
-                      {booking.candidate_email}
-                    </a>
+                    {booking.candidate_email ? (
+                      <a
+                        href={`mailto:${booking.candidate_email}`}
+                        className="text-sm text-primary hover:underline"
+                      >
+                        {booking.candidate_email}
+                      </a>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">No email address</p>
+                    )}
                   </div>
                 </div>
 

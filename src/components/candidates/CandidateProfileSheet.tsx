@@ -2609,6 +2609,7 @@ const stageHasAutomation = useMemo(() => {
               associationId={associationId!}
               oldBookingId={oldBookingId}
               withUserId={scheduleWithUserId}
+              onCandidateChanged={() => void reloadCandidateDetails()}
             />
           )}
 
@@ -2728,6 +2729,7 @@ const stageHasAutomation = useMemo(() => {
           candidatePhone={candidate.phone}
           organizationId={organizationId}
           jhsId={currentStageId}
+          onCandidateChanged={() => void reloadCandidateDetails()}
         />
       )}
     </div>

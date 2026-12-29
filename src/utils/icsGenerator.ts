@@ -55,7 +55,9 @@ export function generateICS(event: ICSEventData): string {
     `DESCRIPTION:${escapeText(event.description)}`,
     `LOCATION:${escapeText(event.location)}`,
     `ORGANIZER;CN=${escapeText(event.organizerName)}:mailto:${event.organizerEmail}`,
-    `ATTENDEE;CN=${escapeText(event.attendeeName)};RSVP=TRUE:mailto:${event.attendeeEmail}`,
+    ...(event.attendeeEmail
+      ? [`ATTENDEE;CN=${escapeText(event.attendeeName)};RSVP=TRUE:mailto:${event.attendeeEmail}`]
+      : []),
     `STATUS:${event.status}`,
     `SEQUENCE:${event.sequence ?? 0}`,
     'END:VEVENT',

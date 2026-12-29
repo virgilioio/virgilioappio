@@ -135,11 +135,13 @@ function CheckboxCard({
   onChange,
   title,
   sub,
+  disabled,
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   title: string
   sub?: string | null
+  disabled?: boolean
 }) {
   return (
     <label
@@ -149,7 +151,7 @@ function CheckboxCard({
         gap: 10,
         padding: '9px 11px',
         borderRadius: 9,
-        cursor: 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
         border: `1px solid ${checked ? T.selBorder : T.hairline}`,
         background: checked ? T.selBg : '#fff',
       }}
@@ -157,6 +159,7 @@ function CheckboxCard({
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={e => onChange(e.target.checked)}
         style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
       />
@@ -273,7 +276,9 @@ export function CalendarActionDialog({
     return i >= 0 ? i : 0
   })
   const [startMin, setStartMin] = useState(() => start.getHours() * 60 + start.getMinutes())
-  const [notifyCandidate, setNotifyCandidate] = useState(!(isCancel && isDebrief))
+  // Without an email for them there's nobody to notify.
+  const canNotifyCandidate = !!candidate?.email
+  const [notifyCandidate, setNotifyCandidate] = useState(canNotifyCandidate && !(isCancel && isDebrief))
   const [notifyInterviewers, setNotifyInterviewers] = useState(true)
   const [message, setMessage] = useState('')
   const [reason, setReason] = useState(CANCEL_REASONS[0])
@@ -705,7 +710,8 @@ export function CalendarActionDialog({
                     checked={notifyCandidate}
                     onChange={setNotifyCandidate}
                     title={`Candidate · ${candidate!.name}`}
-                    sub={candidate!.email}
+                    sub={candidate!.email || 'No email address, so tell them yourself'}
+                    disabled={!canNotifyCandidate}
                   />
                 )}
                 {showInterviewerCard && (

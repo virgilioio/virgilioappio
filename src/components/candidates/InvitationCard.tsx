@@ -20,6 +20,7 @@ export function InvitationCard({
   onChange,
   invite,
   email,
+  canSend,
   eventTitle,
 }: {
   draft: InvitationDraft
@@ -27,6 +28,8 @@ export function InvitationCard({
   /** The interview as it stands; the note comes from the draft. */
   invite: Omit<CandidateInvite, 'note'>
   email: string
+  /** False without an address for them: the switch waits for one. */
+  canSend: boolean
   eventTitle: string
 }) {
   const [opened, setOpened] = useState(false)
@@ -71,12 +74,16 @@ export function InvitationCard({
           >
             {draft.send ? <Mail className="h-[18px] w-[18px]" /> : <MailX className="h-[18px] w-[18px]" />}
           </span>
-          <label htmlFor="send-to-candidate" className="min-w-0 flex-1 cursor-pointer">
+          <label htmlFor="send-to-candidate" className={cn('min-w-0 flex-1', canSend && 'cursor-pointer')}>
             <span className="block text-[13.5px] font-medium leading-[1.4] text-virgilio-text">
               {draft.send ? `${first} gets an email and a calendar invite` : `${first} won’t be told`}
             </span>
             <span className={cn('block text-[12px] leading-[1.45] text-virgilio-muted', draft.send && 'truncate')}>
-              {draft.send ? email || 'No email address' : `Only the interviewers get the invite. Tell ${first} yourself.`}
+              {draft.send
+                ? email
+                : canSend
+                ? `Only the interviewers get the invite. Tell ${first} yourself.`
+                : 'Add their email above to send the invite.'}
             </span>
           </label>
           {draft.send && previewButton('hidden shrink-0 sm:inline-flex')}
@@ -84,6 +91,7 @@ export function InvitationCard({
             id="send-to-candidate"
             aria-label={`Send the invite to ${first}`}
             checked={draft.send}
+            disabled={!canSend}
             onCheckedChange={(send) => onChange({ send })}
           />
         </div>

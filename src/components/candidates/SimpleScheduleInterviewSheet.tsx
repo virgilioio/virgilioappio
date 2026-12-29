@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { toast } from '@/hooks/use-toast';
-import { AlertCircle, Calendar, Clock, MapPin, Globe } from 'lucide-react';
+import { Calendar, Clock, MapPin, Globe } from 'lucide-react';
 import googleMeetIcon from '@/assets/google-meet-icon.png';
 import { startOfMonth, endOfMonth, isSameDay, parseISO, format } from 'date-fns';
 import { useBookingAvailability } from '@/hooks/useBookingAvailability';
@@ -27,12 +27,14 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { usableEmail, useCandidateAddress } from '@/lib/candidateEmail';
+import { CandidateEmailCard } from './CandidateEmailCard';
 import { GuestEmailInput } from '@/components/scheduling/GuestEmailInput';
 
 const formSchema = z.object({
   candidate_name: z.string().min(2, 'Name must be at least 2 characters').max(100),
-  candidate_email: z.string().email('Invalid email address').max(255),
+  // Needed only to send the invitation (2026-12-29); handleSubmit asks for it then.
+  candidate_email: z.string().trim().max(255).refine((v) => !v || !!usableEmail(v), 'Invalid email address'),
   candidate_phone: z.string().max(20).optional(),
   notes: z.string().max(500, 'Notes must be less than 500 characters').optional(),
 });
@@ -72,7 +74,7 @@ function SimpleBookingConfirmationForm({
   organizationId: string;
 }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [sendInvitation, setSendInvitation] = useState(true);
+  const [sendInvitation, setSendInvitation] = useState(!!candidateEmail);
 
   const form = useForm<FormData>({
     resolver: zodResolver(formSchema),
@@ -84,7 +86,19 @@ function SimpleBookingConfirmationForm({
     },
   });
 
+  // An email added in the card above while this step is open.
+  useEffect(() => {
+    if (!candidateEmail) return;
+    form.setValue('candidate_email', candidateEmail, { shouldValidate: form.formState.isSubmitted });
+    setSendInvitation(true);
+  }, [candidateEmail, form]);
+
   const handleSubmit = async (data: FormData) => {
+    if (sendInvitation && !data.candidate_email) {
+      form.setError('candidate_email', { message: 'Add an email to send the invitation, or turn it off above.' });
+      shakeFirstInvalid(document.querySelector('[role="dialog"]'));
+      return;
+    }
     setIsSubmitting(true);
     try {
       await onConfirm(data, sendInvitation);
@@ -189,7 +203,7 @@ function SimpleBookingConfirmationForm({
                 name="candidate_email"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Email *</FormLabel>
+                    <FormLabel>{sendInvitation ? 'Email *' : 'Email (optional)'}</FormLabel>
                     <FormControl>
                       <Input type="email" placeholder="john@example.com" {...field} />
                     </FormControl>
@@ -275,6 +289,8 @@ interface SimpleScheduleInterviewSheetProps {
   /** Optional job_hiring_stages.id — when provided, the stage's configured
    *  interview duration and format are used as defaults. */
   jhsId?: string | null;
+  /** The candidate's profile changed here (an email was added): reload it behind the sheet. */
+  onCandidateChanged?: () => void;
 }
 
 export function SimpleScheduleInterviewSheet({
@@ -282,14 +298,17 @@ export function SimpleScheduleInterviewSheet({
   onOpenChange,
   candidateId,
   candidateName,
-  candidateEmail,
+  candidateEmail: profileEmail,
   candidatePhone,
   organizationId,
   jhsId,
+  onCandidateChanged,
 }: SimpleScheduleInterviewSheetProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const stageDefaults = useStageInterviewDefaults(jhsId);
+  const candidateAddress = useCandidateAddress(candidateId, profileEmail);
+  const candidateEmail = candidateAddress.email;
   const [selectedInterviewer, setSelectedInterviewer] = useState<TeamInterviewer | null>(null);
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
@@ -472,9 +491,6 @@ export function SimpleScheduleInterviewSheet({
     }
   };
 
-  // Check if candidate has email
-  const hasEmail = Boolean(candidateEmail);
-
   return (
     <Sheet open={open} onOpenChange={(isOpen) => {
       if (!isOpen) resetState();
@@ -491,19 +507,19 @@ export function SimpleScheduleInterviewSheet({
           </p>
         </SheetHeader>
 
+        {candidateId && (
+          <CandidateEmailCard
+            candidateId={candidateId}
+            first={candidateName.trim().split(/\s+/)[0] || 'The candidate'}
+            raw={candidateAddress.raw}
+            what="meeting"
+            onAdded={(email) => {
+              candidateAddress.add(email);
+              onCandidateChanged?.();
+            }}
+          />
+        )}
         <div className="space-y-6">
-          {/* Email requirement check */}
-          {!hasEmail && (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" />
-              <AlertDescription>
-                This candidate doesn't have an email address. Please add an email before scheduling a meeting.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {hasEmail && (
-            <>
               {/* Step 1: Select Interviewer */}
               {!selectedInterviewer && (
                 <ManualInterviewerSelector
@@ -653,8 +669,6 @@ export function SimpleScheduleInterviewSheet({
                   />
                 </div>
               )}
-            </>
-          )}
         </div>
       </SheetContent>
     </Sheet>

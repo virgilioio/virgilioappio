@@ -350,11 +350,10 @@ function InterviewStageCard({
       ? startAt.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       : null
     const what = (booking as any).title || `${stageName} interview`
-    const emailed = panel.length > 1
-      ? `${first}, ${leadName} and any guests are emailed, and the event comes off Google Calendar for all ${panel.length} panelists.`
-      : leadName
-      ? `${first}, ${leadName} and any guests are emailed, and the event comes off Google Calendar.`
-      : `${first} and any guests are emailed, and the event comes off Google Calendar.`
+    // Booked without an email for the candidate: they aren't written to.
+    const reachable = !!(booking as { candidate_email?: string | null }).candidate_email
+    const told = [reachable ? first : null, leadName].filter(Boolean).join(', ')
+    const emailed = `${told ? `${told} and any` : 'Any'} guests are emailed, and the event comes off Google Calendar${panel.length > 1 ? ` for all ${panel.length} panelists` : ''}.`
     const ok = await confirmDestructive({
       icon: CalendarX,
       title: name ? `Cancel the interview with ${name}?` : 'Cancel this interview?',
@@ -372,7 +371,7 @@ function InterviewStageCard({
         },
       })
       if (error) throw error
-      toast({ title: 'Interview cancelled', description: 'Everyone on it has been told.' })
+      toast({ title: 'Interview cancelled', description: reachable ? 'Everyone on it has been told.' : `${first} has no email on this interview, so tell them yourself.` })
       queryClient.invalidateQueries({ queryKey: ['scheduled-bookings'] })
       queryClient.invalidateQueries({ queryKey: ['stage-bookings', jhsId, candidateId] })
       setFlash('Interview cancelled · panel notified')

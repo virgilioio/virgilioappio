@@ -89,10 +89,13 @@ import { Form } from '@/components/ui/form';
 import { cn } from '@/lib/utils';
 import { GoogleMeetLogo } from '@/components/icons/GoogleMeetLogo';
 import { confirmDestructive } from '@/components/ui/confirm-dialog';
+import { useCandidateAddress } from '@/lib/candidateEmail';
+import { CandidateEmailCard } from './CandidateEmailCard';
 
 const formSchema = z.object({
   candidate_name: z.string().min(2, 'Name must be at least 2 characters').max(100),
-  candidate_email: z.string().email('Invalid email address').max(255),
+  // '' when Gio has no email for them: only the interviewers are invited (2026-12-29).
+  candidate_email: z.string().max(255),
   candidate_phone: z.string().max(20).optional(),
   notes: z.string().max(500, 'Notes must be less than 500 characters').optional(),
 });
@@ -117,6 +120,8 @@ interface ScheduleInterviewSheetProps {
   /** Add interview (2026-12-28): one more interview at this stage, with this person
    *  only, even on a stage whose panel normally interviews together. */
   withUserId?: string | null;
+  /** The candidate's profile changed here (an email was added): reload it behind the sheet. */
+  onCandidateChanged?: () => void;
 }
 
 type LocationKind = 'video' | 'phone' | 'onsite';
@@ -673,7 +678,7 @@ export function ScheduleInterviewSheet({
   onOpenChange,
   candidateId,
   candidateName,
-  candidateEmail,
+  candidateEmail: profileEmail,
   candidatePhone,
   jobId,
   jobTitle,
@@ -684,6 +689,7 @@ export function ScheduleInterviewSheet({
   oldBookingId,
   onDeleted,
   withUserId,
+  onCandidateChanged,
 }: ScheduleInterviewSheetProps) {
   const { user } = useAuth();
   const { profile: me } = useUserProfile();
@@ -703,7 +709,10 @@ export function ScheduleInterviewSheet({
   // Sending is on by default: the candidate gets the confirmation email and calendar
   // invite. Off, only the panel does (and a reschedule doesn't email them the cancellation).
   const [invitation, setInvitation] = useState<InvitationDraft>(NEW_INVITATION);
-  const sendToCandidate = invitation.send;
+  // Nobody to email until there's a valid address; the switch comes back on with it.
+  const candidateAddress = useCandidateAddress(candidateId, profileEmail);
+  const candidateEmail = candidateAddress.email;
+  const sendToCandidate = invitation.send && !!candidateEmail;
   const candidateFirst = candidateName.trim().split(/\s+/)[0] || 'the candidate';
 
   const { data: tenantMembers } = useCustomerMembers(organizationId);
@@ -749,7 +758,7 @@ export function ScheduleInterviewSheet({
       ? {
           client,
           options: clientPeopleList(clientPeople.data, [
-            candidateEmail.trim(),
+            candidateEmail,
             ...guestEmails,
             ...customers.map((c) => c.contact.email),
           ]),
@@ -941,7 +950,7 @@ export function ScheduleInterviewSheet({
       const { data, error } = await supabase
         .from('scheduled_bookings')
         .select(
-          'id, interviewer_id, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, booked_by, guest_emails, scheduled_booking_attendees(user_id), scheduled_booking_contacts(contact_id, email, name, role, time_zone)',
+          'id, interviewer_id, candidate_email, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, booked_by, guest_emails, scheduled_booking_attendees(user_id), scheduled_booking_contacts(contact_id, email, name, role, time_zone)',
         )
         .eq('id', oldBookingId!)
         .maybeSingle();
@@ -949,6 +958,7 @@ export function ScheduleInterviewSheet({
       return data as unknown as {
         id: string;
         interviewer_id: string | null;
+        candidate_email: string | null;
         booked_by: string | null;
         scheduled_start: string;
         scheduled_end: string | null;
@@ -1237,7 +1247,7 @@ export function ScheduleInterviewSheet({
   useEffect(() => {
     if (!open) return;
     form.setValue('candidate_name', candidateName);
-    form.setValue('candidate_email', candidateEmail.trim());
+    form.setValue('candidate_email', candidateEmail);
     form.setValue('candidate_phone', candidatePhone || '');
   }, [open, candidateName, candidateEmail, candidatePhone, form]);
 
@@ -1427,8 +1437,6 @@ export function ScheduleInterviewSheet({
   };
 
   const hostFirst = displayedPanelists[0] ? fullName(displayedPanelists[0]).split(' ')[0] : null;
-  const hasNoEmail = !candidateEmail.trim();
-  const emailInvalid = !hasNoEmail && !formSchema.shape.candidate_email.safeParse(candidateEmail.trim()).success;
   const andModeBlocked = isGroupMode && groupConfigIds.length < 2;
 
   const kicker = isReschedule
@@ -1483,21 +1491,6 @@ export function ScheduleInterviewSheet({
               <Skeleton className="h-32 w-full rounded-2xl" />
               <Skeleton className="h-64 w-full rounded-2xl" />
             </div>
-          ) : hasNoEmail ? (
-            <Alert>
-              <AlertCircle className="h-4 w-4" />
-              <AlertDescription>
-                This candidate doesn't have an email address. Please add an email before scheduling.
-              </AlertDescription>
-            </Alert>
-          ) : emailInvalid ? (
-            <Alert>
-              <AlertCircle className="h-4 w-4" />
-              <AlertDescription>
-                This candidate's email, <span className="break-all font-medium">{candidateEmail}</span>, isn't a valid
-                address, so the invite can't be sent. Correct it in their details, then schedule again.
-              </AlertDescription>
-            </Alert>
           ) : andModeBlocked ? (
             <Alert>
               <AlertCircle className="h-4 w-4" />
@@ -1517,6 +1510,17 @@ export function ScheduleInterviewSheet({
               </AlertDescription>
             </Alert>
           ) : (
+            <div>
+              <CandidateEmailCard
+                candidateId={candidateId}
+                first={candidateFirst}
+                raw={candidateAddress.raw}
+                what="interview"
+                onAdded={(email) => {
+                  candidateAddress.add(email);
+                  onCandidateChanged?.();
+                }}
+              />
             <Form {...form}>
               <form onSubmit={handleSubmit} className="space-y-6">
                 {/* Who's in the interview: what it's for is in the header. */}
@@ -1771,14 +1775,16 @@ export function ScheduleInterviewSheet({
                 </SectionCard>
 
                 <InvitationCard
-                  draft={invitation}
+                  draft={{ ...invitation, send: sendToCandidate }}
+                  canSend={!!candidateEmail}
                   onChange={(patch) => setInvitation((d) => ({ ...d, ...patch }))}
                   invite={invite}
-                  email={candidateEmail.trim()}
+                  email={candidateEmail}
                   eventTitle={`${stageName} with ${candidateName} - ${jobTitle}`}
                 />
               </form>
             </Form>
+            </div>
           )}
         </div>
 
@@ -1815,9 +1821,10 @@ export function ScheduleInterviewSheet({
                     ? zoneTime(oldBooking.scheduled_start, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
                     : null;
                   const guests = oldBooking?.guest_emails?.length ? ' and the guests' : '';
-                  const emailed = panel > 1
-                    ? `${first}, the lead interviewer${guests} are emailed, and the event comes off Google Calendar for all ${panel} panelists.`
-                    : `${first}, the interviewer${guests} are emailed, and the event comes off Google Calendar.`;
+                  // Booked without an email for the candidate: they aren't written to.
+                  const told = `${oldBooking?.candidate_email ? `${first}, the` : 'The'} ${panel > 1 ? 'lead ' : ''}interviewer${guests}`;
+                  const verb = oldBooking?.candidate_email || guests ? 'are' : 'is';
+                  const emailed = `${told} ${verb} emailed, and the event comes off Google Calendar${panel > 1 ? ` for all ${panel} panelists` : ''}.`;
                   const ok = await confirmDestructive({
                     icon: CalendarX,
                     title: name ? `Cancel the interview with ${name}?` : 'Cancel this interview?',
@@ -1832,7 +1839,7 @@ export function ScheduleInterviewSheet({
                       body: { booking_id: oldBookingId, reason: 'Interview cancelled by recruiter' },
                     });
                     if (error) throw error;
-                    toast({ title: 'Interview cancelled', description: 'Everyone on it has been told.' });
+                    toast({ title: 'Interview cancelled', description: oldBooking?.candidate_email ? 'Everyone on it has been told.' : `${first} has no email on this interview, so tell them yourself.` });
                     queryClient.invalidateQueries({ queryKey: ['scheduled-bookings'] });
                     queryClient.invalidateQueries({ queryKey: ['stage-bookings', jhsId, candidateId] });
                     onDeleted?.();
@@ -1852,7 +1859,7 @@ export function ScheduleInterviewSheet({
             <Button variant="ghost" onClick={() => handleOpenChange(false)}>
               Cancel
             </Button>
-            <Button variant="secondary" icon={Save} disabled title="Coming soon">
+            <Button variant="secondary" icon={Save} disabled title="Coming soon" className="hidden sm:inline-flex">
               Save as draft
             </Button>
             <Button
@@ -1860,8 +1867,6 @@ export function ScheduleInterviewSheet({
               icon={Send}
               loading={createBookingMutation.isPending}
               disabled={
-                hasNoEmail ||
-                emailInvalid ||
                 andModeBlocked ||
                 !selectedSlot ||
                 (!isGroupMode && !selectedInterviewer)

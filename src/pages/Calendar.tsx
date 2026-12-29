@@ -2006,7 +2006,7 @@ export default function CalendarPage() {
                 dialogEvent.candidateName
                   ? {
                       name: dialogEvent.candidateName,
-                      email: dialogEvent.raw.candidate_email ?? null,
+                      email: dialogEvent.raw.candidate_email || null,
                     }
                   : null
               }
