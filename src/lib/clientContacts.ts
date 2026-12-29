@@ -58,10 +58,14 @@ export interface InterviewCustomer {
 
 export const clientPeopleKey = (clientId: string) => ['client-contacts', clientId]
 
+/** Its own key: ['job-client', id] is src/hooks/useJobClient.ts, which keeps another shape
+ *  and is already in the cache when the sheet opens from a profile. */
+export const interviewClientKey = (jobId: string | null | undefined) => ['interview-client', jobId]
+
 /** The job's client, when it's a customer (never Virgilio's own jobs). */
 export function useJobClient(jobId: string | null | undefined, enabled = true) {
   return useQuery({
-    queryKey: ['job-client', jobId],
+    queryKey: interviewClientKey(jobId),
     enabled: enabled && !!jobId,
     staleTime: 5 * 60_000,
     queryFn: async (): Promise<JobClient | null> => {
