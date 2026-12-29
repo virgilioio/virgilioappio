@@ -27,12 +27,28 @@ import { startOfMonth, endOfMonth, parseISO, addDays } from 'date-fns';
 import { useBookingAvailability } from '@/hooks/useBookingAvailability';
 import { DayTimeGrid, type GridPanelist } from './DayTimeGrid';
 import { InvitationCard } from './InvitationCard';
+import { ClientContactDialog, type ClientContactStart } from './ClientContactDialog';
+import { CustomerChips, CustomerOptions, NewCustomerOption, customerMatches, type CustomerField } from './CustomerPicker';
+import {
+  clientPeopleKey,
+  clientPeopleList,
+  contactInitials,
+  personOf,
+  startFrom,
+  useClientPeople,
+  useJobClient,
+  type ClientContact,
+  type ClientPerson,
+  type CustomerRole,
+  type InterviewCustomer,
+} from '@/lib/clientContacts';
 import { NEW_INVITATION, fileToBase64, withoutClash, type CandidateInvite, type InvitationDraft } from '@/lib/interviewInvite';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import {
   clampStart,
   findOverlaps,
   holdsFor,
+  offHoursOnDay,
   minuteLabel,
   panelFreeWindows,
   rangeOnDay,
@@ -174,6 +190,14 @@ function initials(p: StageInterviewer): string {
   return `${f}${l}`;
 }
 
+/** Picking someone keeps the list open for the next one, as with teammates; only the
+ *  contact form closes it. */
+const closing = (f: CustomerField, close: () => void, next: () => void): CustomerField => ({
+  ...f,
+  onPick: (p) => { (p.kind === 'saved' ? next : close)(); f.onPick(p); },
+  onNew: (q) => { close(); f.onNew(q); },
+});
+
 function PanelistComboField({
   selected,
   available,
@@ -181,6 +205,8 @@ function PanelistComboField({
   onSelect,
   onRemove,
   disabled,
+  customers = null,
+  fixed = false,
 }: {
   selected: StageInterviewer[];
   available: StageInterviewer[];
@@ -188,6 +214,10 @@ function PanelistComboField({
   onSelect: (p: StageInterviewer) => void;
   onRemove: (id: string) => void;
   disabled?: boolean;
+  /** The customer's people, on a customer's job. */
+  customers?: CustomerField | null;
+  /** The whole panel interviews together, so only customers can be added. */
+  fixed?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -216,19 +246,26 @@ function PanelistComboField({
     setQuery('');
   };
 
+  const nextOne = () => {
+    setQuery('');
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
   return (
     <Popover open={open && editing && !disabled} onOpenChange={(o) => { if (!o) deactivate(); }}>
       <div role="group" className="flex flex-wrap items-center gap-1.5">
-        {selected.map((p) => (
-          <RemovableChip
-            key={p.id}
-            tone="purple"
-            size="md"
-            onRemove={() => onRemove(p.id)}
-          >
-            {fullName(p)}
-          </RemovableChip>
-        ))}
+        {selected.map((p) =>
+          fixed ? (
+            <Badge key={p.id} tone="purple" size="md">
+              {fullName(p)}
+            </Badge>
+          ) : (
+            <RemovableChip key={p.id} tone="purple" size="md" onRemove={() => onRemove(p.id)}>
+              {fullName(p)}
+            </RemovableChip>
+          ),
+        )}
+        {customers && <CustomerChips field={customers} />}
         <PopoverAnchor asChild>
           <div ref={anchorRef} className="inline-flex">
             {editing ? (
@@ -248,7 +285,9 @@ function PanelistComboField({
                     setOpen(true);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Backspace' && !query && selected.length > 0) {
+                    if (e.key === 'Backspace' && !query && customers?.chosen.length) {
+                      customers.onRemove(customers.chosen[customers.chosen.length - 1].id);
+                    } else if (e.key === 'Backspace' && !query && selected.length > 0 && !fixed) {
                       onRemove(selected[selected.length - 1].id);
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
@@ -278,14 +317,14 @@ function PanelistComboField({
                   disabled && 'opacity-50 cursor-not-allowed',
                 )}
               >
-                + Add panelist
+                + Add interviewer
               </button>
             )}
           </div>
         </PopoverAnchor>
       </div>
       <PopoverContent
-        className="w-[--radix-popover-trigger-width] min-w-[280px] p-[var(--menu-pad)]"
+        className={cn('w-[--radix-popover-trigger-width] max-w-[calc(100vw-32px)] p-[var(--menu-pad)]', customers ? 'min-w-[min(380px,calc(100vw-32px))]' : 'min-w-[280px]')}
         align="start"
         sideOffset={6}
         onOpenAutoFocus={(e) => e.preventDefault()}
@@ -300,11 +339,12 @@ function PanelistComboField({
       >
         <Command shouldFilter={false}>
           <CommandList className="max-h-[280px]">
-            {filteredAvailable.length === 0 && filteredUnavailable.length === 0 && (
+            {!customers && filteredAvailable.length === 0 && filteredUnavailable.length === 0 && (
               <CommandEmpty>No teammates match.</CommandEmpty>
             )}
+            {customers && <CustomerOptions field={closing(customers, deactivate, nextOne)} query={query} />}
             {filteredAvailable.length > 0 && (
-              <CommandGroup>
+              <CommandGroup heading={customers ? 'Your team' : undefined}>
                 {filteredAvailable.map((p) => (
                   <CommandItem
                     key={p.id}
@@ -337,6 +377,7 @@ function PanelistComboField({
                 ))}
               </CommandGroup>
             )}
+            {customers && <NewCustomerOption field={closing(customers, deactivate, nextOne)} query={query} />}
           </CommandList>
         </Command>
       </PopoverContent>
@@ -353,12 +394,14 @@ function GuestComboField({
   members,
   excludeEmails,
   max = 10,
+  customers = null,
 }: {
   emails: string[];
   onChange: (emails: string[]) => void;
   members: Member[] | undefined;
   excludeEmails: string[];
   max?: number;
+  customers?: CustomerField | null;
 }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -406,14 +449,16 @@ function GuestComboField({
   const queryMatchesMember = !!q && filteredMembers.some(
     (m) => (m.profile?.email || '').toLowerCase() === q,
   );
-  const showExternalOption = isValidEmail && !queryMatchesMember && !excludedSet.has(q);
-  const atCap = emails.length >= max;
+  const customerRows = customerMatches(customers, query);
+  const queryMatchesCustomer = !!q && customerRows.some((p) => personOf(p).email.toLowerCase() === q);
+  const showExternalOption = isValidEmail && !queryMatchesMember && !queryMatchesCustomer && !excludedSet.has(q);
+  const atCap = emails.length + (customers?.chosen.length ?? 0) >= max;
 
   const addEmail = (raw: string) => {
     const email = raw.trim().toLowerCase();
     if (!email || !EMAIL_REGEX.test(email)) return;
     if (excludedSet.has(email)) return;
-    if (emails.length >= max) return;
+    if (atCap) return;
     onChange([...emails, email]);
     setQuery('');
     requestAnimationFrame(() => inputRef.current?.focus());
@@ -436,6 +481,11 @@ function GuestComboField({
     setQuery('');
   };
 
+  const nextOne = () => {
+    setQuery('');
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
   const guestLabel = (email: string) => {
     const m = memberByEmail.get(email.toLowerCase());
     if (!m?.profile) return null;
@@ -447,6 +497,7 @@ function GuestComboField({
     <TooltipProvider>
       <Popover open={open && editing && !atCap} onOpenChange={(o) => { if (!o) deactivate(); }}>
         <div role="group" className="flex flex-wrap items-center gap-1.5">
+          {customers && <CustomerChips field={customers} />}
           {emails.map((email) => {
             const name = guestLabel(email);
             const isTeammate = !!name;
@@ -492,7 +543,9 @@ function GuestComboField({
                         removeEmail(emails[emails.length - 1]);
                       } else if (e.key === 'Enter') {
                         e.preventDefault();
-                        if (filteredMembers.length > 0 && !showExternalOption) {
+                        if (customers && customerRows.length > 0 && q && !showExternalOption) {
+                          closing(customers, deactivate, nextOne).onPick(customerRows[0]);
+                        } else if (filteredMembers.length > 0 && !showExternalOption) {
                           const email = filteredMembers[0].profile?.email;
                           if (email) addEmail(email);
                         } else if (showExternalOption) {
@@ -542,7 +595,7 @@ function GuestComboField({
           </PopoverAnchor>
         </div>
         <PopoverContent
-          className="w-[--radix-popover-trigger-width] min-w-[300px] p-[var(--menu-pad)]"
+          className={cn('w-[--radix-popover-trigger-width] max-w-[calc(100vw-32px)] p-[var(--menu-pad)]', customers ? 'min-w-[min(380px,calc(100vw-32px))]' : 'min-w-[300px]')}
           align="start"
           sideOffset={6}
           onOpenAutoFocus={(e) => e.preventDefault()}
@@ -557,7 +610,7 @@ function GuestComboField({
         >
           <Command shouldFilter={false}>
             <CommandList className="max-h-[280px]">
-              {filteredMembers.length === 0 && !showExternalOption && (
+              {!customers && filteredMembers.length === 0 && !showExternalOption && (
                 <CommandEmpty>
                   {q
                     ? isValidEmail
@@ -566,8 +619,9 @@ function GuestComboField({
                     : 'Start typing to search teammates…'}
                 </CommandEmpty>
               )}
+              {customers && <CustomerOptions field={closing(customers, deactivate, nextOne)} query={query} />}
               {filteredMembers.length > 0 && (
-                <CommandGroup heading="Teammates">
+                <CommandGroup heading={customers ? 'Your team' : 'Teammates'}>
                   {filteredMembers.map((m) => {
                     const email = m.profile?.email || '';
                     const first = m.profile?.first_name || '';
@@ -601,6 +655,7 @@ function GuestComboField({
                   </CommandItem>
                 </CommandGroup>
               )}
+              {customers && <NewCustomerOption field={closing(customers, deactivate, nextOne)} query={query} />}
             </CommandList>
           </Command>
         </PopoverContent>
@@ -652,6 +707,67 @@ export function ScheduleInterviewSheet({
   const candidateFirst = candidateName.trim().split(/\s+/)[0] || 'the candidate';
 
   const { data: tenantMembers } = useCustomerMembers(organizationId);
+
+  /* ---------- The customer's people (2026-12-28) ---------- */
+  const { data: client } = useJobClient(jobId, open);
+  const clientPeople = useClientPeople(client?.id, open);
+  const [customers, setCustomers] = useState<InterviewCustomer[]>([]);
+  const [contactForm, setContactForm] = useState<(ClientContactStart & { role: CustomerRole }) | null>(null);
+
+  const addCustomer = (contact: ClientContact, role: CustomerRole) =>
+    setCustomers((list) =>
+      list.some((c) => c.contact.id === contact.id)
+        ? list.map((c) => (c.contact.id === contact.id ? { ...c, contact } : c))
+        : [...list, { contact, role }],
+    );
+  const pickCustomer = (p: ClientPerson, role: CustomerRole) => {
+    if (p.kind === 'saved') addCustomer(p.contact, role);
+    // Known in Gio Sales, but not where they are yet: one form, once.
+    else setContactForm({ role, name: p.person.name, title: p.person.title, email: p.person.email, salesContactId: p.person.id });
+  };
+  const newCustomer = (typed: string, role: CustomerRole) => setContactForm({ role, ...startFrom(typed) });
+  const contactSaved = (saved: ClientContact) => {
+    if (contactForm) addCustomer(saved, contactForm.role);
+    setContactForm(null);
+    if (client) void queryClient.invalidateQueries({ queryKey: clientPeopleKey(client.id) });
+  };
+
+  // A guest typed by email (or booked before contacts existed) who is a saved contact.
+  useEffect(() => {
+    const saved = (clientPeople.data?.contacts ?? []).filter((c) => guestEmails.includes(c.email.toLowerCase()));
+    if (!saved.length) return;
+    const emails = new Set(saved.map((c) => c.email.toLowerCase()));
+    setGuestEmails((list) => list.filter((e) => !emails.has(e)));
+    setCustomers((list) => [
+      ...list,
+      ...saved.filter((s) => !list.some((c) => c.contact.id === s.id)).map((contact) => ({ contact, role: 'guest' as const })),
+    ]);
+  }, [clientPeople.data, guestEmails]);
+
+  const customerField = (role: CustomerRole): CustomerField | null =>
+    client
+      ? {
+          client,
+          options: clientPeopleList(clientPeople.data, [
+            candidateEmail.trim(),
+            ...guestEmails,
+            ...customers.map((c) => c.contact.email),
+          ]),
+          chosen: customers.filter((c) => c.role === role).map((c) => c.contact),
+          loading: clientPeople.isPending,
+          note: clientPeople.isError
+            ? `Couldn\u2019t load ${client.name}\u2019s people. You can still add someone new.`
+            : clientPeople.data && !clientPeople.data.sales_reached
+            ? 'Couldn\u2019t reach Gio Sales, so only saved contacts show.'
+            : null,
+          full: customers.length >= 10,
+          onPick: (p) => pickCustomer(p, role),
+          onNew: (q) => newCustomer(q, role),
+          onEdit: (contact) => setContactForm({ role, contact }),
+          onRemove: (id) => setCustomers((list) => list.filter((c) => c.contact.id !== id)),
+        }
+      : null;
+  const customerInterviewers = customers.filter((c) => c.role === 'interviewer').map((c) => c.contact);
 
   const meetingType: 'google_meet' | 'custom' = formatOption === 'video' ? 'google_meet' : 'custom';
   const customLocation =
@@ -825,12 +941,12 @@ export function ScheduleInterviewSheet({
       const { data, error } = await supabase
         .from('scheduled_bookings')
         .select(
-          'id, interviewer_id, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, booked_by, guest_emails, scheduled_booking_attendees(user_id)',
+          'id, interviewer_id, scheduled_start, scheduled_end, duration_minutes, meeting_type, meeting_location, notes, booked_by, guest_emails, scheduled_booking_attendees(user_id), scheduled_booking_contacts(contact_id, email, name, role, time_zone)',
         )
         .eq('id', oldBookingId!)
         .maybeSingle();
       if (error) throw error;
-      return data as {
+      return data as unknown as {
         id: string;
         interviewer_id: string | null;
         booked_by: string | null;
@@ -842,6 +958,9 @@ export function ScheduleInterviewSheet({
         notes: string | null;
         guest_emails: string[] | null;
         scheduled_booking_attendees?: { user_id: string | null }[] | null;
+        scheduled_booking_contacts?: {
+          contact_id: string | null; email: string; name: string; role: CustomerRole; time_zone: string | null;
+        }[] | null;
       } | null;
     },
   });
@@ -891,7 +1010,19 @@ export function ScheduleInterviewSheet({
       setSiteAddress(loc);
     }
 
-    if (oldBooking.guest_emails?.length) setGuestEmails(oldBooking.guest_emails);
+    // The customer's people come back as they were; the other guests by email.
+    const people = (oldBooking.scheduled_booking_contacts ?? []).filter((c) => c.contact_id);
+    const theirs = new Set(people.map((c) => c.email.toLowerCase()));
+    setCustomers(
+      people.map((c) => ({
+        role: c.role,
+        contact: {
+          id: c.contact_id!, name: c.name, email: c.email, title: null,
+          country: null, region: null, city: null, time_zone: c.time_zone || detectTimeZone(),
+        },
+      })),
+    );
+    setGuestEmails((oldBooking.guest_emails ?? []).map((e) => e.toLowerCase()).filter((e) => !theirs.has(e)));
     const note = withoutClash(oldBooking.notes);
     if (note) setInvitation((d) => ({ ...d, message: note }));
   }, [open, oldBooking, isGroupMode, availableInterviewers]);
@@ -946,6 +1077,23 @@ export function ScheduleInterviewSheet({
       }),
     [displayedPanelists, busyEvents, browserZone],
   );
+  // The customer's people beside them: their day is known, their calendar isn't.
+  const gridPeople: GridPanelist[] = useMemo(
+    () => [
+      ...gridPanelists,
+      ...customers.map(({ contact: c }) => ({
+        id: `client-${c.id}`,
+        userId: null,
+        name: c.name,
+        avatarUrl: null,
+        initials: contactInitials(c.name),
+        timeZone: isValidTimeZone(c.time_zone) ? c.time_zone : browserZone,
+        busy: [] as BusyInterval[],
+        outside: true,
+      })),
+    ],
+    [gridPanelists, customers, browserZone],
+  );
 
   const originWindow = useMemo(() => {
     if (!oldBooking || !dayKey) return null;
@@ -958,8 +1106,8 @@ export function ScheduleInterviewSheet({
   }, [oldBooking, dayKey, scheduleZone]);
 
   const panelFree = useMemo(
-    () => panelFreeWindows(gridPanelists, dayKey, scheduleZone),
-    [gridPanelists, dayKey, scheduleZone],
+    () => panelFreeWindows(gridPeople, dayKey, scheduleZone),
+    [gridPeople, dayKey, scheduleZone],
   );
 
   const selectedStartMin = useMemo(() => {
@@ -1009,11 +1157,15 @@ export function ScheduleInterviewSheet({
   // Rescheduling an interview the candidate booked keeps their own notes as theirs.
   const candidatesNote = !!oldBooking && !oldBooking.booked_by && !!invitation.message.trim()
     && invitation.message.trim() === withoutClash(oldBooking.notes);
+  const customerInterviewerNames = useMemo(
+    () => customers.filter((c) => c.role === 'interviewer').map((c) => c.contact.name),
+    [customers],
+  );
   const invite = useMemo<Omit<CandidateInvite, 'note'>>(
     () => ({
       candidateName,
       headline: `${stageName} - ${jobTitle}`,
-      hosts: gridPanelists.map((p) => p.name),
+      hosts: [...gridPanelists.map((p) => p.name), ...customerInterviewerNames],
       start: gridPanelists.length ? selectedSlot?.start ?? '' : '',
       timeZone: scheduleZone,
       minutes: selectedDuration,
@@ -1021,7 +1173,7 @@ export function ScheduleInterviewSheet({
       noteFrom: candidatesNote ? null : [me?.first_name, me?.last_name].filter(Boolean).join(' ') || 'the hiring team',
       googleInvite: meetingType === 'google_meet',
     }),
-    [candidateName, stageName, jobTitle, gridPanelists, selectedSlot, scheduleZone, selectedDuration, meetingType, customLocation, candidatesNote, me],
+    [candidateName, stageName, jobTitle, gridPanelists, customerInterviewerNames, selectedSlot, scheduleZone, selectedDuration, meetingType, customLocation, candidatesNote, me],
   );
 
   const jumpToFreeSlot = () => {
@@ -1044,14 +1196,24 @@ export function ScheduleInterviewSheet({
   const elsewhere = useMemo(() => {
     if (!selectedSlot) return [];
     const seen = new Set<string>();
-    return gridPanelists
+    return gridPeople
       .filter((p) => p.timeZone !== scheduleZone)
       .map((p) => ({
         name: p.name.split(' ')[0],
         time: formatInTimeZone(selectedSlot.start, p.timeZone, { hour: 'numeric', minute: '2-digit' }),
       }))
       .filter((e) => (seen.has(e.name) ? false : (seen.add(e.name), true)));
-  }, [selectedSlot, gridPanelists, scheduleZone]);
+  }, [selectedSlot, gridPeople, scheduleZone]);
+
+  // Customers for whom the picked time falls outside 8 AM to 8 PM.
+  const outsideTheirDay = useMemo(() => {
+    if (selectedStartMin === null || !dayKey) return [];
+    const end = selectedStartMin + selectedDuration;
+    return gridPeople
+      .filter((p) => p.outside && offHoursOnDay(dayKey, scheduleZone, p.timeZone).some((r) => selectedStartMin < r.endMin && end > r.startMin))
+      .map((p) => p.name.split(' ')[0]);
+  }, [gridPeople, dayKey, scheduleZone, selectedStartMin, selectedDuration]);
+  const customerNames = customers.map((c) => c.contact.name.split(' ')[0]);
 
   useEffect(() => {
     if (selectedDate && selectedDate.getMonth() !== currentMonth.getMonth()) {
@@ -1094,13 +1256,19 @@ export function ScheduleInterviewSheet({
       }
       return data;
     },
-    onSuccess: async (result: { candidate_email_failed?: boolean } | null) => {
-      const successName = isGroupMode
-        ? displayedPanelists.map(fullName).join(', ')
-        : selectedInterviewer?.profiles?.first_name || 'interviewer';
+    onSuccess: async (result: { candidate_email_failed?: boolean; customers_failed?: string[] } | null) => {
+      const successName = [
+        isGroupMode
+          ? displayedPanelists.map(fullName).join(', ')
+          : selectedInterviewer?.profiles?.first_name || 'interviewer',
+        ...customerInterviewers.map((c) => c.name.split(' ')[0]),
+      ].join(' and ');
+      const unreached = result?.customers_failed ?? [];
       toast({
         title: isReschedule ? 'Interview Rescheduled' : 'Interview Scheduled',
-        description: sendToCandidate && result?.candidate_email_failed
+        description: unreached.length && !(sendToCandidate && result?.candidate_email_failed)
+          ? `Interview scheduled, but the email to ${unreached.join(' and ')} couldn\u2019t be sent. Send them the details yourself.`
+          : sendToCandidate && result?.candidate_email_failed
           ? `Interview scheduled, but the email to ${candidateFirst} couldn\u2019t be sent. Email them the details yourself.`
           : sendToCandidate
           ? `Interview scheduled with ${successName} for ${stageName}.`
@@ -1144,6 +1312,8 @@ export function ScheduleInterviewSheet({
       setFormatOption('video');
       setSiteAddress('');
       setGuestEmails([]);
+      setCustomers([]);
+      setContactForm(null);
       setInvitation(NEW_INVITATION);
       onOpenChange(false);
     },
@@ -1182,8 +1352,8 @@ export function ScheduleInterviewSheet({
     } else if (!selectedInterviewer?.booking_configurations) {
       toast({
         variant: 'destructive',
-        title: 'Pick a panelist',
-        description: 'Select an interviewer before sending the invite.',
+        title: 'Pick who hosts',
+        description: 'Choose an interviewer from your team: the event and the Meet link come from their calendar.',
       });
       return;
     }
@@ -1229,6 +1399,7 @@ export function ScheduleInterviewSheet({
         // For the interviewers only: it names what's on their calendar.
         clash: overlapNote,
         note_is_candidates: candidatesNote,
+        customers: customers.map((c) => ({ contact_id: c.contact.id, role: c.role })),
       },
       meeting_type_preference: meetingType,
       custom_meeting_location: meetingType === 'custom' ? customLocation : null,
@@ -1246,6 +1417,8 @@ export function ScheduleInterviewSheet({
       setFormatOption('video');
       setSiteAddress('');
       setGuestEmails([]);
+      setCustomers([]);
+      setContactForm(null);
       setInvitation(NEW_INVITATION);
       prefilledFromRef.current = null;
     }
@@ -1253,6 +1426,7 @@ export function ScheduleInterviewSheet({
     onOpenChange(newOpen);
   };
 
+  const hostFirst = displayedPanelists[0] ? fullName(displayedPanelists[0]).split(' ')[0] : null;
   const hasNoEmail = !candidateEmail.trim();
   const emailInvalid = !hasNoEmail && !formSchema.shape.candidate_email.safeParse(candidateEmail.trim()).success;
   const andModeBlocked = isGroupMode && groupConfigIds.length < 2;
@@ -1354,7 +1528,7 @@ export function ScheduleInterviewSheet({
                           Interviewers <span className="text-destructive">*</span>
                         </Label>
                       </div>
-                      {isGroupMode ? (
+                      {isGroupMode && !client ? (
                         <div className="flex flex-wrap gap-2 items-center">
                           {displayedPanelists.map((p) => (
                             <Badge key={p.id} tone="purple" size="md">
@@ -1363,16 +1537,24 @@ export function ScheduleInterviewSheet({
                           ))}
                         </div>
                       ) : (
-                        <PanelistComboField
-                          selected={displayedPanelists}
-                          available={availableInterviewers}
-                          unavailable={interviewersWithoutBookingConfig}
-                          onSelect={(p) => setSelectedInterviewer(p)}
-                          onRemove={() => setSelectedInterviewer(null)}
-                        />
+                        <TooltipProvider>
+                          <PanelistComboField
+                            selected={displayedPanelists}
+                            available={isGroupMode ? [] : availableInterviewers}
+                            unavailable={isGroupMode ? [] : interviewersWithoutBookingConfig}
+                            onSelect={(p) => setSelectedInterviewer(p)}
+                            onRemove={() => setSelectedInterviewer(null)}
+                            customers={customerField('interviewer')}
+                            fixed={isGroupMode}
+                          />
+                        </TooltipProvider>
                       )}
                       <p className="mb-0 text-body-xs text-virgilio-muted">
-                        Calendars sync from Google Workspace.
+                        {customerInterviewers.length === 0
+                          ? 'Calendars sync from Google Workspace.'
+                          : hostFirst
+                          ? `${hostFirst} hosts: the event and Meet link come from ${hostFirst}\u2019s calendar.`
+                          : 'Add who hosts from your team: the event comes from their calendar.'}
                       </p>
                     </div>
                     <div className="space-y-2 min-w-0 pt-4 border-t border-virgilio-border/70 sm:pt-0 sm:border-t-0 sm:pl-4 sm:border-l">
@@ -1381,14 +1563,15 @@ export function ScheduleInterviewSheet({
                           Guests <span className="text-virgilio-muted/70">(optional)</span>
                         </Label>
                         <span className="text-[11px] font-inter text-virgilio-muted tabular-nums">
-                          {guestEmails.length}/10
+                          {guestEmails.length + customers.filter((c) => c.role === 'guest').length}/10
                         </span>
                       </div>
                       <GuestComboField
                         emails={guestEmails}
                         onChange={setGuestEmails}
                         members={tenantMembers}
-                        excludeEmails={[candidateEmail]}
+                        excludeEmails={[candidateEmail, ...customers.map((c) => c.contact.email)]}
+                        customers={customerField('guest')}
                       />
                       <p className="mb-0 text-body-xs text-virgilio-muted">
                         Guests get the calendar invite too.
@@ -1498,7 +1681,7 @@ export function ScheduleInterviewSheet({
                       <DayTimeGrid
                         dayKey={dayKey}
                         timeZone={scheduleZone}
-                        panelists={gridPanelists}
+                        panelists={gridPeople}
                         durationMinutes={selectedDuration}
                         selectedStartMin={selectedStartMin}
                         onSelectStartMin={(m) => setSelectionFrom(m)}
@@ -1559,8 +1742,13 @@ export function ScheduleInterviewSheet({
                                   {overlaps.map((o) => `${o.name}'s ${o.title}`).join(' and ')}. You
                                   can still book it: Gio tells the interviewers, not {candidateFirst}.
                                 </>
+                              ) : customers.length ? (
+                                <> · your team is free. Gio can&rsquo;t see {customerNames.join(' and ')}&rsquo;s calendar{customerNames.length > 1 ? 's' : ''}.</>
                               ) : (
                                 <> · everyone on the panel is free.</>
+                              )}
+                              {outsideTheirDay.length > 0 && (
+                                <span className="font-semibold"> Outside working hours for {outsideTheirDay.join(' and ')}.</span>
                               )}
                             </>
                           ) : (
@@ -1683,6 +1871,15 @@ export function ScheduleInterviewSheet({
             </Button>
           </div>
         </footer>
+        {client && (
+          <ClientContactDialog
+            client={client}
+            start={contactForm}
+            onClose={() => setContactForm(null)}
+            onSaved={contactSaved}
+            saveLabel={contactForm?.contact ? 'Save' : 'Save and add'}
+          />
+        )}
       </SheetContent>
     </Sheet>
   );

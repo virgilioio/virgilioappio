@@ -18,9 +18,10 @@ interface TimezonePickerProps {
   /** The browser-detected zone — marked as "Detected" in the list. */
   detected?: string;
   className?: string;
+  invalid?: boolean;
 }
 
-export function TimezonePicker({ value, onChange, detected, className }: TimezonePickerProps) {
+export function TimezonePicker({ value, onChange, detected, className, invalid }: TimezonePickerProps) {
   const [open, setOpen] = useState(false);
 
   const options = useMemo(() => timeZoneOptions(value), [value]);
@@ -46,11 +47,13 @@ export function TimezonePicker({ value, onChange, detected, className }: Timezon
           role="combobox"
           aria-expanded={open}
           aria-label="Time zone"
+          aria-invalid={invalid || undefined}
           className={cn(
             'gio-pressable w-full h-9 px-3 rounded-lg border border-virgilio-border bg-white transition-colors duration-hover',
             'inline-flex items-center gap-1.5 text-[12.5px] text-virgilio-text',
             'hover:border-virgilio-purple/40',
             className,
+            invalid && 'border-destructive',
           )}
         >
           <Globe className="h-3.5 w-3.5 text-virgilio-muted shrink-0" />

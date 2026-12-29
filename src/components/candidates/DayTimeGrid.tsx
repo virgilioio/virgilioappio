@@ -56,6 +56,8 @@ const HOLD_BG = 'repeating-linear-gradient(135deg, #E4E2DA 0 4px, #EDEBE4 4px 8p
 export interface GridPanelist extends GridPerson {
   avatarUrl?: string | null;
   initials: string;
+  /** A customer: their day is known, their calendar isn't. */
+  outside?: boolean;
 }
 
 interface Props {
@@ -298,12 +300,22 @@ export function DayTimeGrid({
                   <div key={person.id} className="h-10 min-w-0 flex items-center gap-1.5 px-2.5 border-l" style={{ borderColor: C.hairline }}>
                     <Avatar className="h-5 w-5 shrink-0">
                       <AvatarImage src={person.avatarUrl || undefined} />
-                      <AvatarFallback className="text-[9px]">{person.initials}</AvatarFallback>
+                      <AvatarFallback className={cn('text-[9px]', person.outside && 'bg-pastel-green text-pastel-green-foreground')}>
+                        {person.initials}
+                      </AvatarFallback>
                     </Avatar>
-                    <span className="min-w-0 truncate font-inter text-[12px] font-medium" style={{ color: C.ink }}>
-                      {person.name.split(' ')[0]}
+                    <span className="min-w-0">
+                      <span className="block truncate font-inter text-[12px] font-medium leading-4" style={{ color: C.ink }}>
+                        {person.name.split(' ')[0]}
+                      </span>
+                      {person.outside && (
+                        <span className="block truncate font-inter text-[10px] leading-3" style={{ color: C.tertiary }}>
+                          {/* The zone first: it's what must stay readable in a narrow column. */}
+                          {[abbr, 'Calendar not visible'].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
                     </span>
-                    {abbr && (
+                    {abbr && !person.outside && (
                       <span className="shrink-0 rounded-[5px] px-1 py-px font-inter text-[10px] font-medium tabular-nums" style={{ color: C.muted, background: C.hairline }}>
                         {abbr}
                       </span>

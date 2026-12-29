@@ -461,6 +461,8 @@ function InterviewStageCard({
     const label = `${start.toLocaleDateString(undefined, { weekday: 'short' })} · ${start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}${minutes ? ` · ${minutes} min` : ''}`
     const lead = (booking.interviewers || []).find(i => i.is_primary) ?? booking.interviewers?.[0]
     const leadName = lead ? [lead.first_name, lead.last_name].filter(Boolean).join(' ').trim() || lead.email || '' : ''
+    const customers = booking.customer_interviewers ?? []
+    const withNames = [leadName, ...customers].filter(Boolean).join(' and ')
     return (
       <div key={booking.id as string} className="flex items-start gap-[9px]">
         <div className="flex flex-col items-center justify-center bg-text-primary text-white rounded-[9px] h-[38px] w-[38px] shrink-0">
@@ -476,7 +478,7 @@ function InterviewStageCard({
             {(booking as any).title || (booking as any).event_title || `${stageName}`}
           </div>
           <div className="mt-px text-[11px] text-[#5A6072] font-inter truncate">
-            {label}{leadName && upcomingBookings.length > 1 ? ` · with ${leadName}` : ''}
+            {label}{withNames && (upcomingBookings.length > 1 || customers.length > 0) ? ` · with ${withNames}` : ''}
           </div>
         </div>
         {renderEventMenu(booking)}

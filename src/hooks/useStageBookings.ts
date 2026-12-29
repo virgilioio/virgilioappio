@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { customerInterviewersOf } from '@/lib/clientContacts';
 
 export interface StageBookingInterviewer {
   user_id: string;
@@ -90,6 +91,9 @@ export function useStageBookings(
 
       const bookingIds = data.map(b => b.id);
 
+      // The customer's interviewers, by name only: they have no scorecard to count.
+      const customerNames = await customerInterviewersOf(bookingIds);
+
       // Fetch all attendees for these bookings
       const { data: attendees } = await supabase
         .from('scheduled_booking_attendees')
@@ -164,6 +168,7 @@ export function useStageBookings(
           ...booking,
           interviewer_profile: profilesMap.get(booking.interviewer_id),
           interviewers,
+          customer_interviewers: customerNames.get(booking.id) ?? [],
           scorecard_submitted_count: submittedCount,
           scorecard_expected_count: expectedCount,
           scorecard_complete: expectedCount > 0 && submittedCount >= expectedCount,

@@ -4,6 +4,7 @@ import { AlertTriangle, CalendarCheck2, ChevronDown, Users } from 'lucide-react'
 import { supabase } from '@/lib/supabaseClient'
 import { AvatarStack } from '@/components/ui/table-cells'
 import { cn } from '@/lib/utils'
+import { customerInterviewersOf } from '@/lib/clientContacts'
 import AttendeeDetailsBlock, { isBookingActionable } from './primitives/AttendeeDetailsBlock'
 import type { PlanStageOption } from './ProfileStageStrip'
 
@@ -39,6 +40,8 @@ interface Interviewer {
 
 interface EnrichedBooking extends PastBooking {
   interviewers: Interviewer[]
+  /** The customer's side, by name; they don't fill in scorecards. */
+  customers: string[]
   scorecardCount: number
 }
 
@@ -92,6 +95,8 @@ export function InterviewHistoryCard({
       if (filtered.length === 0) return []
 
       const bookingIds = filtered.map(b => b.id)
+
+      const customerNames = await customerInterviewersOf(bookingIds)
 
       // Attendees
       const { data: attendees } = await supabase
@@ -147,6 +152,7 @@ export function InterviewHistoryCard({
         return {
           ...b,
           interviewers,
+          customers: customerNames.get(b.id) ?? [],
           scorecardCount: b.job_hiring_stage_id ? scorecardCountByStage.get(b.job_hiring_stage_id) ?? 0 : 0,
         }
       })
@@ -316,13 +322,16 @@ function PastEventRow({
           {ev.interviewers.length > 0 ? (
             <div className="flex items-center gap-[9px]">
               <AvatarStack
-                people={ev.interviewers.map(i => ({ name: i.name, src: i.src, fallback: i.name }))}
+                people={[
+                  ...ev.interviewers.map(i => ({ name: i.name, src: i.src, fallback: i.name })),
+                  ...ev.customers.map(name => ({ name, src: null, fallback: name })),
+                ]}
                 size={24}
                 max={4}
               />
               <div className="min-w-0">
                 <div className="font-poppins font-medium text-[12px] text-[#1F2230]">
-                  {ev.interviewers.length} {ev.interviewers.length === 1 ? 'panelist' : 'panelists'}
+                  {ev.interviewers.length + ev.customers.length} {ev.interviewers.length + ev.customers.length === 1 ? 'panelist' : 'panelists'}
                 </div>
                 <div className="mt-0.5 text-[10.5px] text-[#8B8F9E] font-poppins">
                   {ev.scorecardCount} {ev.scorecardCount === 1 ? 'scorecard' : 'scorecards'} in
