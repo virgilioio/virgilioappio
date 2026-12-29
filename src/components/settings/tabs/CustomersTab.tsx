@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Search } from 'lucide-react'
+import { ChevronRight, Search } from 'lucide-react'
 import { supabase } from '@/integrations/supabase/client'
+import { ClientContactsSheet } from '@/components/settings/clients/ClientContactsSheet'
 import { ClientsManagedNote } from '@/components/organizations/ClientsManagedNote'
 import { VIRGILIO_TENANT_ID } from '@/hooks/useChildOrganizationsForJobCreation'
+import type { JobClient } from '@/lib/clientContacts'
 
 const STATUS_CHIP: Record<string, { bg: string; fg: string; label: string }> = {
   active:   { bg: '#D1FAE5', fg: '#0B7A57', label: 'Active' },
@@ -24,10 +26,12 @@ interface ClientRow {
 
 /**
  * Settings · Clients — read-only. Gio Sales is the master client list; the
- * ATS keeps mirrored client records only because jobs point at them.
+ * ATS keeps mirrored client records only because jobs point at them. A client
+ * opens its contacts: the people who can be put on interviews (2026-12-28).
  */
 export function CustomersTab() {
   const [search, setSearch] = useState('')
+  const [opened, setOpened] = useState<JobClient | null>(null)
 
   const { data, isLoading } = useQuery({
     queryKey: ['clients-readonly'],
@@ -105,7 +109,19 @@ export function CustomersTab() {
                   <div className="shrink-0 inline-flex items-center justify-center font-inter w-6 h-6 rounded-md bg-[#F1F0EC] text-[#5A6072] text-[10px] font-semibold">
                     {initials(org.name)}
                   </div>
-                  <span className="truncate font-inter text-[12.5px] font-medium text-[#1F2230]">{org.name}</span>
+                  {org.is_internal ? (
+                    <span className="truncate font-inter text-[12.5px] font-medium text-[#1F2230]">{org.name}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setOpened({ id: org.id, name: org.name })}
+                      aria-label={`Contacts at ${org.name}`}
+                      className="group flex min-w-0 items-center gap-1 text-left font-inter text-[12.5px] font-medium text-[#1F2230] hover:underline"
+                    >
+                      <span className="truncate">{org.name}</span>
+                      <ChevronRight size={13} className="shrink-0 text-[#8B8F9E]" aria-hidden />
+                    </button>
+                  )}
                 </div>
                 <div className="hidden font-inter text-[11.5px] text-[#8B8F9E] sm:block">
                   {org.is_internal ? 'Internal' : org.sales_company_id ? 'Managed in Gio Sales' : 'Legacy (not linked)'}
@@ -121,6 +137,7 @@ export function CustomersTab() {
           })}
         </>
       )}
+      <ClientContactsSheet client={opened} onClose={() => setOpened(null)} />
     </section>
   )
 }
