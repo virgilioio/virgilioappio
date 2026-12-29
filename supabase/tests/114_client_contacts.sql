@@ -1,4 +1,4 @@
--- Customer contacts (20261229000000_client_contacts).
+-- Customer contacts (20261229001029_client_contacts).
 -- Uses real rows inside a transaction that always rolls back (the raise at the end
 -- undoes everything; nothing is emailed). Expected:
 --   admin:true internal-client:false ext:false outsider:false seat:true
