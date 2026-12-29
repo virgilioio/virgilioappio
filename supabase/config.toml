@@ -388,6 +388,14 @@ verify_jwt = false
 [functions.interview-reminders]
 verify_jwt = false
 
+[functions.client-contacts]
+# A client's people for scheduling, saved here and in Gio Sales; checks client_contacts_access with the caller's token.
+verify_jwt = true
+
+[functions.sales-client-people]
+# Called only by Gio Sales' ats-link, signed with GIO_LINK_SECRET over `${timestamp}.${body}`.
+verify_jwt = false
+
 [functions.assessment-public]
 # The candidate's home task page (/task/<code>): view, one-time upload links, hand in. The code is the key.
 verify_jwt = false

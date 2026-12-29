@@ -14,6 +14,8 @@ function utf8ToBase64(text: string): string {
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { corsHeadersFor, handlePreflight } from '../_shared/cors.ts';
+import { customerZone } from '../_shared/customerInvite.ts';
+import { customersOn } from '../_shared/bookingPeople.ts';
 
 serve(async (req) => {
   // Handle CORS preflight
@@ -241,7 +243,7 @@ serve(async (req) => {
       return text.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
     };
 
-    const icsContent = [
+    const buildIcs = (attendees: string[]) => utf8ToBase64([
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
       'PRODID:-//GoGio//Interview Scheduler//EN',
@@ -255,30 +257,36 @@ serve(async (req) => {
       `SUMMARY:${escapeICSText('CANCELLED: ' + interviewTitle)}`,
       `DESCRIPTION:${escapeICSText(`This ${isMeeting ? 'meeting' : 'interview'} has been cancelled.` + (reason ? '\n\nReason: ' + reason : ''))}`,
       `ORGANIZER;CN=${escapeICSText(interviewerProfile ? `${interviewerProfile.first_name} ${interviewerProfile.last_name}` : 'Interviewer')}:mailto:${interviewerProfile?.email || 'no-reply@app.gogio.io'}`,
-      `ATTENDEE;CN=${escapeICSText(booking.candidate_name)};RSVP=TRUE:mailto:${booking.candidate_email}`,
-      // Add guest attendees to cancellation ICS
-      ...((booking.guest_emails || []) as string[]).map((ge: string) => `ATTENDEE;RSVP=TRUE:mailto:${ge}`),
+      ...attendees,
       'STATUS:CANCELLED',
       'SEQUENCE:1',
       'END:VEVENT',
       'END:VCALENDAR',
-    ].join('\r\n');
+    ].join('\r\n'));
 
-    const icsBase64 = utf8ToBase64(icsContent);
+    const candidateAttendee = `ATTENDEE;CN=${escapeICSText(booking.candidate_name)};RSVP=TRUE:mailto:${booking.candidate_email}`;
+    // The candidate never sees who else was invited; a guest never sees the candidate's address.
+    const candidateIcs = buildIcs([candidateAttendee]);
+    const icsBase64 = buildIcs([
+      candidateAttendee,
+      ...((booking.guest_emails || []) as string[]).map((ge: string) => `ATTENDEE;RSVP=TRUE:mailto:${ge}`),
+    ]);
 
     // Send cancellation email to candidate
     // Import email template
     const { createEmailTemplate, formatEmailList } = await import('../_shared/emailTemplate.ts');
 
-    const formattedDate = new Date(booking.scheduled_start).toLocaleString('en-US', {
+    const dateIn = (zone: string, named = false) => new Date(booking.scheduled_start).toLocaleString('en-US', {
       weekday: 'long',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
-      timeZone: booking.candidate_timezone,
+      timeZone: zone,
+      ...(named ? { timeZoneName: 'short' } : {}),
     });
+    const formattedDate = dateIn(booking.candidate_timezone);
 
     const cancellationDetails = [
       `<strong>${Kind}:</strong> ${interviewTitle}`,
@@ -313,7 +321,7 @@ serve(async (req) => {
         html: candidateEmailHtml,
         attachments: [{
           filename: 'cancellation.ics',
-          content: icsBase64,
+          content: candidateIcs,
           encoding: 'base64',
           contentType: 'text/calendar',
         }],
@@ -366,27 +374,30 @@ serve(async (req) => {
     // Send cancellation emails to guests
     const guestEmails = (booking.guest_emails || []) as string[];
     if (guestEmails.length > 0) {
-      const guestCancellationDetails = [
-        `<strong>${Kind}:</strong> ${interviewTitle}`,
-        `<strong>Originally Scheduled:</strong> ${formattedDate}`,
-      ];
-
-      if (reason) {
-        guestCancellationDetails.push(`<strong>Reason:</strong> ${reason}`);
-      }
-
-      const guestContent = `
-        <p>${isMeeting ? 'A meeting' : 'An interview'} you were invited to has been cancelled.</p>
-        <div class="divider"></div>
-        ${formatEmailList(guestCancellationDetails)}
-        <p style="margin-top: 24px;">A calendar cancellation has been attached to update your calendar.</p>
-      `;
+      // The customer's people hear it by name, in their own time zone (2026-12-28).
+      const customers = new Map((await customersOn(supabase, booking.id)).map((c) => [c.email.toLowerCase(), c]));
 
       for (const guestEmail of guestEmails) {
         try {
+          const customer = customers.get(guestEmail.toLowerCase());
+          const when = customer
+            ? dateIn(customerZone(customer.time_zone, booking.candidate_timezone), true)
+            : formattedDate;
+          const guestContent = `
+            <p>${customer?.role === 'interviewer'
+              ? `Your interview with ${booking.candidate_name} has been cancelled.`
+              : `${isMeeting ? 'A meeting' : 'An interview'} you were invited to has been cancelled.`}</p>
+            <div class="divider"></div>
+            ${formatEmailList([
+              `<strong>${Kind}:</strong> ${interviewTitle}`,
+              `<strong>Originally Scheduled:</strong> ${when}`,
+              ...(reason ? [`<strong>Reason:</strong> ${reason}`] : []),
+            ])}
+            <p style="margin-top: 24px;">A calendar cancellation has been attached to update your calendar.</p>
+          `;
           const guestEmailHtml = createEmailTemplate({
-            recipientName: 'there',
-            preheaderText: `${Kind} scheduled for ${formattedDate} has been cancelled`,
+            recipientName: customer ? customer.name.trim().split(/\s+/)[0] || 'there' : 'there',
+            preheaderText: `${Kind} scheduled for ${when} has been cancelled`,
             title: `${Kind} cancelled`,
             content: guestContent,
             product: 'Scheduling',
@@ -400,7 +411,7 @@ serve(async (req) => {
               html: guestEmailHtml,
               attachments: [{
                 filename: 'cancellation.ics',
-                content: icsBase64,
+                content: buildIcs([`ATTENDEE;RSVP=TRUE:mailto:${guestEmail}`]),
                 encoding: 'base64',
                 contentType: 'text/calendar',
               }],

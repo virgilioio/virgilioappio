@@ -22,6 +22,14 @@ import {
   type CandidateInvite,
 } from '../_shared/interviewInvite.ts';
 import { esc } from '../_shared/atsEmail.ts';
+import {
+  customerInvite,
+  customerLabel,
+  customerZone,
+  interviewerEventText,
+  type BookingCustomer,
+} from '../_shared/customerInvite.ts';
+import { customersFrom, customersOn, outsiders } from '../_shared/bookingPeople.ts';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
 /** The interviewer's active teammate behind this request's own sign-in, or null (a public booking). */
@@ -310,7 +318,7 @@ serve(async (req) => {
 
     // Sanitize guest emails: valid, lowercase, deduped, max 10
     const GUEST_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const guest_emails: string[] = Array.from(new Set(
+    const typedGuests: string[] = Array.from(new Set(
       (Array.isArray(rawGuestEmails) ? rawGuestEmails : [])
         .filter((g: unknown) => typeof g === 'string')
         .map((g: string) => g.trim().toLowerCase())
@@ -342,6 +350,36 @@ serve(async (req) => {
     const wantsReminder = invitation?.reminder === true;
     // Whose note it is: a teammate's, unless they're moving an interview the candidate booked.
     const noteFrom: string | null = invitation && invitation.note_is_candidates !== true ? teammate?.name || 'the hiring team' : null;
+
+    // The customer's people (2026-12-28): the sheet names saved contacts, as interviewers
+    // or guests. A candidate who moves their own interview keeps everyone who was on it.
+    let customers: BookingCustomer[] = [];
+    let carriedGuests: string[] = [];
+    if (invitation) {
+      try {
+        customers = await customersFrom(supabase, invitation.customers, job_id);
+      } catch (peopleErr) {
+        return new Response(JSON.stringify({ error: (peopleErr as Error).message }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+    } else if (reschedule_booking_id && reschedule_token) {
+      const [people, { data: before }] = await Promise.all([
+        customersOn(supabase, reschedule_booking_id),
+        supabase.from('scheduled_bookings').select('guest_emails').eq('id', reschedule_booking_id).maybeSingle(),
+      ]);
+      customers = people;
+      if (!typedGuests.length) carriedGuests = (before?.guest_emails ?? []).map((g: string) => g.toLowerCase());
+    }
+    const candidateAddress = String(payload.candidate_email || '').trim().toLowerCase();
+    customers = customers.filter((c) => c.email !== candidateAddress);
+    const customerEmails = new Set(customers.map((c) => c.email));
+    // Guests who aren't saved contacts, then everyone (the booking lists them all, so
+    // cancelling and rescheduling reach them).
+    const otherGuests = [...typedGuests, ...carriedGuests].filter((g) => !customerEmails.has(g) && g !== candidateAddress);
+    const guest_emails: string[] = Array.from(new Set([...otherGuests, ...customerEmails]));
+    const customerInterviewers = customers.filter((c) => c.role === 'interviewer');
 
     // VALIDATION: Always resolve and use the correct association ID based on candidate_id + job_id
     let validatedAssociationId = job_candidate_association_id;
@@ -563,7 +601,7 @@ serve(async (req) => {
     // Fetch profile separately
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('first_name, last_name, email')
+      .select('user_id, first_name, last_name, email')
       .eq('user_id', config.user_id)
       .single();
 
@@ -597,11 +635,16 @@ serve(async (req) => {
         .maybeSingle();
       priorTitle = prior?.event_title || null;
     }
-    const hostNames = isGroupBooking
+    const teamNames = isGroupBooking
       ? [`${profile.first_name} ${profile.last_name}`, ...groupAttendeeProfiles
           .filter(p => p.user_id !== config.user_id)
           .map(p => `${p.first_name} ${p.last_name}`)]
       : [`${profile.first_name} ${profile.last_name}`];
+    // Who the candidate meets: the team, then the customer's interviewers.
+    const hostNames = [...teamNames, ...customerInterviewers.map((c) => c.name)];
+    // Anyone from outside reads the shared calendar event, so it leaves out the
+    // candidate's contact details and our own links (the interviewers' emails keep them).
+    const outsideGuests = isMeeting ? new Set<string>() : await outsiders(supabase, guest_emails, config.user_id);
     let interviewTitle: string;
     if (isJobSpecificBooking) {
       interviewTitle = `${stageName} with ${candidate_name}${jobTitle}`;
@@ -829,7 +872,17 @@ serve(async (req) => {
             },
             body: JSON.stringify({
               summary: interviewTitle,
-              description: `${Kind} ${isMeeting ? 'booked' : 'scheduled'} via Gio ATS\n\n${isMeeting ? 'BOOKED BY' : 'CANDIDATE DETAILS'}:\nName: ${candidate_name}\nEmail: ${candidate_email}${candidate_phone ? `\nPhone: ${candidate_phone}` : ''}${notes ? `\n\nNOTES:\n${notes}` : ''}${meeting_type_preference === 'custom' && custom_meeting_location ? `\n\nMEETING LOCATION:\n${custom_meeting_location}` : ''}${scorecardUrl ? `\n\n📝 SUBMIT SCORECARD:\n${scorecardUrl}` : ''}${transcriptIngestEmail ? `\n\n🎙️ TRANSCRIPT EMAIL:\n${transcriptIngestEmail}\n(Add this to your note-taking app to auto-generate interview notes)` : ''}`,
+              description: interviewerEventText({
+                isMeeting,
+                candidateName: candidate_name,
+                candidateEmail: candidate_email,
+                candidatePhone: candidate_phone,
+                notes,
+                location: meeting_type_preference === 'custom' ? custom_meeting_location : null,
+                scorecardUrl,
+                transcriptEmail: transcriptIngestEmail,
+                shared: outsideGuests.size > 0,
+              }),
               start: {
                 dateTime: scheduled_start,
                 timeZone: config.timezone,
@@ -1095,6 +1148,13 @@ serve(async (req) => {
       }
     }
 
+    if (customers.length > 0) {
+      const { error: customersError } = await supabase
+        .from('scheduled_booking_contacts')
+        .insert(customers.map((c) => ({ booking_id: booking.id, ...c })));
+      if (customersError) console.error('[create-booking] Failed to record the customer\'s people:', customersError);
+    }
+
     // The day-before reminder (interview-reminders sends it, from the booking as it is
     // then). A candidate who reschedules from their link keeps the one they had.
     try {
@@ -1135,13 +1195,6 @@ serve(async (req) => {
       return `${filtered.slice(0, -1).join(', ')} & ${filtered[filtered.length - 1]}`;
     };
 
-    // Build interviewer display strings (used for both ICS and emails below)
-    const allInterviewerNames = isGroupBooking
-      ? [`${profile.first_name} ${profile.last_name}`, ...groupAttendeeProfiles
-          .filter(p => p.user_id !== profile.user_id)
-          .map(p => `${p.first_name} ${p.last_name}`)]
-      : [`${profile.first_name} ${profile.last_name}`];
-    const interviewersDisplay = formatNamesList(allInterviewerNames);
 
     // Internal ICS (interviewers + guests). Only include candidate if send_invitation is true.
     const icsAttendees = [
@@ -1196,6 +1249,7 @@ serve(async (req) => {
 
     // Send confirmation email to candidate (only if send_invitation is true)
     let candidateEmailFailed = false;
+    const customersFailed: string[] = [];
     if (send_invitation) {
       try {
         // The same builder draws the sheet's Preview (_shared/interviewInvite.ts).
@@ -1208,7 +1262,7 @@ serve(async (req) => {
           candidateName: candidate_name,
           headline,
           isMeeting,
-          hosts: allInterviewerNames,
+          hosts: hostNames,
           start: scheduled_start,
           timeZone: candidate_timezone,
           minutes: durationMinutes,
@@ -1287,13 +1341,12 @@ serve(async (req) => {
           `<strong>Duration:</strong> ${durationMinutes} minutes`,
         ];
 
-        if (isGroupBooking) {
-          const coInterviewerNames = allInterviewerNames.filter(
-            n => n !== `${recipient.first_name} ${recipient.last_name}`
-          );
-          if (coInterviewerNames.length > 0) {
-            interviewDetails.push(`<strong>${isMeeting ? 'Co-hosts' : 'Co-interviewers'}:</strong> ${formatNamesList(coInterviewerNames)}`);
-          }
+        const coInterviewerNames = [
+          ...teamNames.filter(n => n !== `${recipient.first_name} ${recipient.last_name}`),
+          ...customerInterviewers.map((c) => esc(customerLabel(c))),
+        ];
+        if (coInterviewerNames.length > 0) {
+          interviewDetails.push(`<strong>${isMeeting ? 'Co-hosts' : 'Co-interviewers'}:</strong> ${formatNamesList(coInterviewerNames)}`);
         }
 
         if (googleMeetLink) {
@@ -1356,8 +1409,45 @@ serve(async (req) => {
       console.error('[create-booking] Failed to send interviewer email:', emailError);
     }
 
-    // Send ICS invite emails to guests
-    if (guest_emails && guest_emails.length > 0) {
+    // The customer's people: their own invite, by name and in their own time zone.
+    const ownIcs = (email: string, name?: string) =>
+      utf8ToBase64(buildIcs(`ATTENDEE;${name ? `CN=${escapeICSText(name)};` : ''}RSVP=TRUE:mailto:${email}\r\n`));
+    for (const c of customers) {
+      try {
+        const m = customerInvite({
+          recipientName: c.name.trim().split(/\s+/)[0] || 'there',
+          role: c.role,
+          candidateName: candidate_name,
+          headline,
+          others: hostNames.filter((n) => n !== c.name),
+          start: scheduled_start,
+          timeZone: customerZone(c.time_zone, candidate_timezone),
+          minutes: durationMinutes,
+          place: googleMeetLink
+            ? { kind: 'meet', url: googleMeetLink }
+            : custom_meeting_location || config.meeting_location
+              ? { kind: 'text', text: custom_meeting_location || config.meeting_location }
+              : null,
+          note: notes,
+          noteFrom,
+        });
+        const { error: sendError } = await supabase.functions.invoke('send-user-email', {
+          body: {
+            to: [c.email],
+            subject: m.subject,
+            body_html: m.html,
+            attachments: [{ filename: `${kind}.ics`, content: ownIcs(c.email, c.name), content_type: 'text/calendar' }],
+          },
+        });
+        if (sendError) throw sendError;
+      } catch (customerErr) {
+        customersFailed.push(c.name);
+        console.error('[create-booking] Failed to email a customer:', customerErr);
+      }
+    }
+
+    // Send ICS invite emails to the other guests
+    if (otherGuests.length > 0) {
       try {
         const { createEmailTemplate, formatEmailList } = await import('../_shared/emailTemplate.ts');
 
@@ -1377,7 +1467,7 @@ serve(async (req) => {
           `<strong>Date & Time:</strong> ${formattedDateGuest}`,
           `<strong>Duration:</strong> ${durationMinutes} minutes`,
           `<strong>${isMeeting ? 'Booked by' : 'Candidate'}:</strong> ${candidate_name}`,
-          `<strong>${isMeeting ? 'Host' : 'Interviewer'}:</strong> ${hostNames.join(' & ')}`,
+          `<strong>${isMeeting ? 'Host' : 'Interviewer'}:</strong> ${hostNames.map(esc).join(' & ')}`,
         ];
 
         if (googleMeetLink) {
@@ -1397,7 +1487,7 @@ serve(async (req) => {
           <p style="margin-top: 24px;">A calendar invite is attached to this email.</p>
         `;
 
-        for (const guestEmail of guest_emails) {
+        for (const guestEmail of new Set(otherGuests)) {
           try {
             const guestEmailBody = createEmailTemplate({
               recipientName: 'there',
@@ -1415,7 +1505,8 @@ serve(async (req) => {
                 body_html: guestEmailBody,
                 attachments: [{
                   filename: `${kind}.ics`,
-                  content: internalIcsBase64,
+                  // Outside the team, the calendar file leaves out the candidate's address.
+                  content: outsideGuests.has(guestEmail) ? ownIcs(guestEmail) : internalIcsBase64,
                   content_type: 'text/calendar',
                 }],
               },
@@ -1498,6 +1589,7 @@ serve(async (req) => {
       google_meet_link: googleMeetLink,
       event_title: interviewTitle,
       candidate_email_failed: candidateEmailFailed,
+      customers_failed: customersFailed,
       warning: googleEventId ? null : 'Booking created but calendar event could not be created',
       confirmation_message: 'Booking confirmed! Check your email for details.',
     }), {

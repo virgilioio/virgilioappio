@@ -42,6 +42,7 @@ export function reminderMessage(r: ReminderRow, base: string): { subject: string
     googleInvite: false,
   };
   if (r.recipient === "candidate") return candidateReminder(i);
-  const url = r.job_id && r.candidate_id ? `${base}/jobs/${r.job_id}/candidates/${r.candidate_id}` : null;
+  // A customer has no login, so their reminder has no link into Gio.
+  const url = !r.recipient.startsWith("contact:") && r.job_id && r.candidate_id ? `${base}/jobs/${r.job_id}/candidates/${r.candidate_id}` : null;
   return interviewerReminder({ ...i, recipientName: r.to_name, others: r.others, url });
 }

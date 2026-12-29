@@ -1,6 +1,8 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { createSecureCorsHeaders, handleSecureCorsPreFlight, withRequestCors } from "../_shared/cors.ts";
+import { interviewerEventText } from "../_shared/customerInvite.ts";
+import { outsiders } from "../_shared/bookingPeople.ts";
 
 const corsHeaders = createSecureCorsHeaders();
 
@@ -165,7 +167,16 @@ async function repairOne(supabase: any, booking: any) {
       },
       body: JSON.stringify({
         summary: interviewTitle,
-        description: `${isMeeting ? 'Meeting booked' : 'Interview scheduled'} via GoGio\n\n${isMeeting ? 'BOOKED BY' : 'CANDIDATE DETAILS'}:\nName: ${booking.candidate_name}\nEmail: ${booking.candidate_email}${booking.candidate_phone ? `\nPhone: ${booking.candidate_phone}` : ''}${booking.notes ? `\n\nNOTES:\n${booking.notes}` : ''}${candidateProfileUrl ? `\n\nSUBMIT SCORECARD:\n${candidateProfileUrl}` : ''}${booking.transcript_ingest_email ? `\n\nTRANSCRIPT EMAIL:\n${booking.transcript_ingest_email}\n(Add this to your note-taking app to auto-generate interview notes)` : ''}`,
+        description: interviewerEventText({
+          isMeeting,
+          candidateName: booking.candidate_name,
+          candidateEmail: booking.candidate_email,
+          candidatePhone: booking.candidate_phone,
+          notes: booking.notes,
+          scorecardUrl: candidateProfileUrl,
+          transcriptEmail: booking.transcript_ingest_email,
+          shared: !isMeeting && (await outsiders(supabase, guestEmails, booking.interviewer_id)).size > 0,
+        }),
         start: { dateTime: booking.scheduled_start, timeZone: timezone },
         end: { dateTime: booking.scheduled_end, timeZone: timezone },
         attendees: [
