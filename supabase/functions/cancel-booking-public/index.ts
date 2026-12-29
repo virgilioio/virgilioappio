@@ -199,7 +199,7 @@ serve(async (req) => {
         const interviewerContent = `
           <p>A candidate has cancelled their interview.</p>
           <div class="divider"></div>
-          <p><strong>Candidate:</strong> ${booking.candidate_name} (${booking.candidate_email})</p>
+          <p><strong>Candidate:</strong> ${booking.candidate_name}${booking.candidate_email ? ` (${booking.candidate_email})` : ''}</p>
           ${formatEmailList(cancellationDetails)}
         `;
 
@@ -238,7 +238,7 @@ serve(async (req) => {
         eyebrow: 'Cancelled',
       });
 
-      await supabase.functions.invoke('send-user-email', {
+      if (booking.candidate_email) await supabase.functions.invoke('send-user-email', {
         body: {
           to: [booking.candidate_email],
           subject: `Interview Cancelled: ${interviewTitle}`,

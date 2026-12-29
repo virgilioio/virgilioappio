@@ -264,11 +264,12 @@ serve(async (req) => {
       'END:VCALENDAR',
     ].join('\r\n'));
 
-    const candidateAttendee = `ATTENDEE;CN=${escapeICSText(booking.candidate_name)};RSVP=TRUE:mailto:${booking.candidate_email}`;
+    // An interview booked without an email for the candidate: only the others are told.
+    const candidateAttendee = booking.candidate_email && `ATTENDEE;CN=${escapeICSText(booking.candidate_name)};RSVP=TRUE:mailto:${booking.candidate_email}`;
     // The candidate never sees who else was invited; a guest never sees the candidate's address.
     const candidateIcs = buildIcs([candidateAttendee]);
     const icsBase64 = buildIcs([
-      candidateAttendee,
+      ...(candidateAttendee ? [candidateAttendee] : []),
       ...((booking.guest_emails || []) as string[]).map((ge: string) => `ATTENDEE;RSVP=TRUE:mailto:${ge}`),
     ]);
 
@@ -314,7 +315,7 @@ serve(async (req) => {
       footerNote: 'We apologize for any inconvenience this may cause.'
     });
 
-    if (tellCandidate) await supabase.functions.invoke('send-user-email', {
+    if (tellCandidate && candidateAttendee) await supabase.functions.invoke('send-user-email', {
       body: {
         to: [booking.candidate_email],
         subject: `${Kind} Cancelled: ${interviewTitle}`,
@@ -331,7 +332,7 @@ serve(async (req) => {
     // Send cancellation email to interviewer if available
     if (interviewerProfile?.email) {
       const interviewerCancellationDetails = [
-        `<strong>${isMeeting ? 'Booked by' : 'Candidate'}:</strong> ${booking.candidate_name} (<a href="mailto:${booking.candidate_email}">${booking.candidate_email}</a>)`,
+        `<strong>${isMeeting ? 'Booked by' : 'Candidate'}:</strong> ${booking.candidate_name}${booking.candidate_email ? ` (<a href="mailto:${booking.candidate_email}">${booking.candidate_email}</a>)` : ''}`,
         `<strong>${Kind}:</strong> ${interviewTitle}`,
         `<strong>Originally Scheduled:</strong> ${formattedDate}`,
       ];

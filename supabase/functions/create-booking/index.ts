@@ -289,7 +289,7 @@ serve(async (req) => {
       booking_config_id,
       booking_config_ids = null, // Group booking: array of config IDs (AND mode)
       candidate_name,
-      candidate_email,
+      candidate_email: rawCandidateEmail,
       candidate_phone,
       candidate_timezone,
       scheduled_start,
@@ -316,13 +316,17 @@ serve(async (req) => {
       reschedule_token = null,
     } = payload;
 
+    // '' when Gio has no email for them: a teammate can still book it, with only the
+    // interviewers invited (2026-12-29). Everything below reads '' as "nobody to email".
+    const candidate_email = String(rawCandidateEmail ?? '').trim();
+
     // Sanitize guest emails: valid, lowercase, deduped, max 10
     const GUEST_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const typedGuests: string[] = Array.from(new Set(
       (Array.isArray(rawGuestEmails) ? rawGuestEmails : [])
         .filter((g: unknown) => typeof g === 'string')
         .map((g: string) => g.trim().toLowerCase())
-        .filter((g: string) => g.length <= 255 && GUEST_RE.test(g) && g !== String(payload.candidate_email || '').trim().toLowerCase())
+        .filter((g: string) => g.length <= 255 && GUEST_RE.test(g) && g !== candidate_email.toLowerCase())
     )).slice(0, 10);
 
     // Validate custom location if specified
@@ -335,13 +339,19 @@ serve(async (req) => {
       });
     }
 
-    console.log('[create-booking] Creating booking for:', candidate_email);
+    console.log('[create-booking] Creating booking', candidate_email ? '' : '(no candidate email)');
 
     // The Schedule Interview sheet's own options (2026-12-28). This function is open to
     // the public booking page, so they count only for a signed-in, active teammate:
     // anyone else could otherwise send their own subject and files from our mailboxes.
-    const teammate = 'invitation' in payload ? await signedInTeammate(supabase, req, booking_config_ids?.[0] ?? booking_config_id) : null;
+    const teammate = 'invitation' in payload || !candidate_email ? await signedInTeammate(supabase, req, booking_config_ids?.[0] ?? booking_config_id) : null;
     const invitation = teammate && payload.invitation && typeof payload.invitation === 'object' ? payload.invitation : null;
+    if (!candidate_email && (send_invitation || !teammate)) {
+      return new Response(JSON.stringify({ error: 'Add an email address to send the invite.' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     // Clashes are for the interviewers only: they name someone's calendar event.
     const clashNote: string = invitation && typeof invitation.clash === 'string' ? invitation.clash.trim().slice(0, 500) : '';
     const inviteFiles = invitation ? cleanFiles(invitation.files) : [];
@@ -372,7 +382,7 @@ serve(async (req) => {
       customers = people;
       if (!typedGuests.length) carriedGuests = (before?.guest_emails ?? []).map((g: string) => g.toLowerCase());
     }
-    const candidateAddress = String(payload.candidate_email || '').trim().toLowerCase();
+    const candidateAddress = candidate_email.toLowerCase();
     customers = customers.filter((c) => c.email !== candidateAddress);
     const customerEmails = new Set(customers.map((c) => c.email));
     // Guests who aren't saved contacts, then everyone (the booking lists them all, so
@@ -1313,7 +1323,9 @@ serve(async (req) => {
 
       const candidateDetails = [
         `<strong>Name:</strong> ${candidate_name}`,
-        `<strong>Email:</strong> <a href="mailto:${candidate_email}">${candidate_email}</a>`,
+        candidate_email
+          ? `<strong>Email:</strong> <a href="mailto:${candidate_email}">${candidate_email}</a>`
+          : '<strong>Email:</strong> Not in Gio yet',
       ];
 
       if (candidate_phone) {
@@ -1322,7 +1334,9 @@ serve(async (req) => {
 
       const candidateNotificationNote = send_invitation 
         ? '' 
-        : '<p style="margin-top: 16px; padding: 12px; background-color: #fef3c7; border-left: 4px solid: #f59e0b; color: #92400e;"><strong>Note:</strong> The candidate has not been notified yet. You may need to send them the interview details separately.</p>';
+        : '<p style="margin-top: 16px; padding: 12px; background-color: #fef3c7; border-left: 4px solid: #f59e0b; color: #92400e;"><strong>Note:</strong> ' + (candidate_email
+            ? 'The candidate has not been notified yet. You may need to send them the interview details separately.'
+            : 'Gio has no email address for the candidate, so they have not been told. Someone needs to give them the interview details.') + '</p>';
 
       // Build the recipient list. Primary first, then group attendees (de-duped, with email).
       type InterviewerRecipient = { email: string; first_name: string; last_name: string; user_id: string };
@@ -1526,7 +1540,7 @@ serve(async (req) => {
       const isReschedule = !!reschedule_booking_id;
       const activityMetadata: Record<string, any> = {
         booking_id: bookingId,
-        candidate_email,
+        candidate_email: candidate_email || null,
         scheduled_start,
         scheduled_end,
       };

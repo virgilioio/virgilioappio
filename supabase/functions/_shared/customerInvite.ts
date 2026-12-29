@@ -95,6 +95,7 @@ export function customerInvite(i: CustomerInvite): { subject: string; html: stri
 export interface InterviewerEvent {
   isMeeting: boolean;
   candidateName: string;
+  /** Empty when Gio has no email for them. */
   candidateEmail: string;
   candidatePhone?: string | null;
   notes?: string | null;
@@ -112,7 +113,7 @@ export function interviewerEventText(e: InterviewerEvent): string {
   return [
     `${kind} via Gio ATS`,
     `${e.isMeeting ? "BOOKED BY" : own ? "CANDIDATE DETAILS" : "CANDIDATE"}:\nName: ${e.candidateName}${
-      own ? `\nEmail: ${e.candidateEmail}${e.candidatePhone ? `\nPhone: ${e.candidatePhone}` : ""}` : ""}`,
+      own ? `${e.candidateEmail ? `\nEmail: ${e.candidateEmail}` : ""}${e.candidatePhone ? `\nPhone: ${e.candidatePhone}` : ""}` : ""}`,
     e.notes ? `NOTES:\n${e.notes}` : "",
     e.location ? `MEETING LOCATION:\n${e.location}` : "",
     own && e.scorecardUrl ? `SUBMIT SCORECARD:\n${e.scorecardUrl}` : "",
