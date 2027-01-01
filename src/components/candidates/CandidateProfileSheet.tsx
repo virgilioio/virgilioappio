@@ -8,7 +8,6 @@ import { supabase } from '@/lib/supabaseClient'
 import { useAuth } from '@/contexts/AuthContext'
 import { usePermissions } from '@/hooks/usePermissions'
 import { Badge } from '@/components/ui/badge'
-import { formatSalaryExpectation } from '@/lib/candidateHelpers'
 import { EnhancedSkillBadge } from '@/components/ui/enhanced-skill-badge'
 import { CandidateAttachments } from '@/components/candidates/CandidateAttachments'
 import { CommentsCard } from '@/components/candidates/comments/CommentsCard'
@@ -113,7 +112,6 @@ import { toast as sonnerToast } from 'sonner'
 
 import { ProfileActionMenu, type ActionMenuItem } from '@/components/candidates/profile/ProfileActionMenu'
 import { CandidateProfileDownloadDialog } from '@/components/candidates/CandidateProfileDownloadDialog'
-import { ProfileApplicationCard } from '@/components/candidates/profile/ProfileApplicationCard'
 import { ProfileTabs } from '@/components/candidates/profile/ProfileTabs'
 import { CurrentStageCard } from '@/components/candidates/profile/CurrentStageCard'
 import { ClientVerdictBanner } from '@/components/candidates/profile/ClientVerdictBanner'
@@ -224,6 +222,8 @@ export default function CandidateProfileSheet({ open, onOpenChange, candidateId,
   const isRestrictedViewer = (isHiringManagerOnJob || isInterviewerOnJob) && !isAdmin && !isWorkspaceOwner && !isPlatformAdmin
   // Phones (below the shell's 640px line) get their own header, stage dropdown and tab order.
   const isPhone = useIsMobile()
+  // Below lg the right column is hidden, so what it holds joins the Job overview.
+  const oneColumn = useIsMobile(1024)
   const [loading, setLoading] = useState(false)
   const [candidate, setCandidate] = useState<any | null>(null)
   const [jobCandidate, setJobCandidate] = useState<any | null>(null)
@@ -1653,12 +1653,17 @@ const stageHasAutomation = useMemo(() => {
     if (weRes.data) setWorkExperience(weRes.data as CandidateWorkExperience[])
   }
 
-  // The Job overview's details (contact, links, files, tags): the right column from lg,
-  // and the last card of the phone Overview, where that column is hidden.
-  const renderJobDetails = () => {
+  // The candidate's details, whatever their status: in the right column 'details' (contact,
+  // salary, source) sits under Comments on every tab and 'rest' (tags, application, job, links,
+  // files) closes the column; with no part it's one card, at the end of the Job overview below
+  // lg, where that column is hidden.
+  const isClosedApplication = associationStatus === 'offer' || associationStatus === 'hired' || associationStatus === 'rejected'
+  const renderJobDetails = (part?: 'details' | 'rest') => {
     const urls = (candidateUrls || []).map((u) => ({ label: u.label, url: u.url }))
     return (
                               <JobOverviewSidebar
+                                part={part}
+                                addedBy={createdByName || null}
                                 candidate={candidate}
                                 job={job}
                                 appliedAt={(jobCandidate as any)?.applied_at || (jobCandidate as any)?.created_at || null}
@@ -2187,8 +2192,8 @@ const stageHasAutomation = useMemo(() => {
                           {candidateId && (
                             <CommentsCard className="lg:hidden" candidateId={candidateId} jobId={jobId} organizationId={organizationId} />
                           )}
-                          {/* …and on phones the details from it come last. */}
-                          {isPhone && renderJobDetails()}
+                          {/* …and the details from it come last. */}
+                          {oneColumn && renderJobDetails()}
                         </>
                       )
                     })()}
@@ -2368,9 +2373,12 @@ const stageHasAutomation = useMemo(() => {
                     <div className={cn("sticky space-y-4", asPage ? "top-0" : "top-4")}>
                       {/* Comments sit above Details on Job overview; a closed application's
                           sidebar is the same on every tab, so they stay there too. */}
-                      {candidateId && (activeTab === 'job' || associationStatus === 'offer' || associationStatus === 'hired' || associationStatus === 'rejected') && (
+                      {candidateId && (activeTab === 'job' || isClosedApplication) && (
                         <CommentsCard candidateId={candidateId} jobId={jobId} organizationId={organizationId} />
                       )}
+                      {/* Details never goes away: the same card in the same place on every tab and in
+                          every status. What the status or the tab adds comes under it. */}
+                      {!oneColumn && renderJobDetails('details')}
                       {(() => {
                         const sortedStages = [...planStages].sort((a, b) => a.position - b.position)
                         const currentIdx = currentStageId ? sortedStages.findIndex(s => s.jhsId === currentStageId) : -1
@@ -2403,9 +2411,8 @@ const stageHasAutomation = useMemo(() => {
                           setScoreOpen(true)
                         }
                         const urls = (candidateUrls || []).map((u) => ({ label: u.label, url: u.url }))
-                        const isTerminal = associationStatus === 'rejected' || associationStatus === 'hired' || associationStatus === 'offer'
 
-                        // Terminal-status sidebar — keep existing OfferTimeline / HireSummary cards
+                        // The status's own cards.
                         if (associationStatus === 'offer' && candidateId && canViewOffers) {
                           return (
                             <>
@@ -2441,19 +2448,7 @@ const stageHasAutomation = useMemo(() => {
                             </>
                           )
                         }
-                        if (associationStatus === 'rejected') {
-                          return (
-                            <ProfileApplicationCard
-                              appliedAt={(jobCandidate as any)?.applied_at || (jobCandidate as any)?.created_at || null}
-                              createdByName={createdByName}
-                              source={appliedVia || sourceLabel(candidate?.job_board_source || candidate?.source) || null}
-                              compensation={formatSalaryExpectation(candidate as any)}
-                              openTo={(candidate as any)?.location || null}
-                              workAuth={(candidate as any)?.work_authorization || null}
-                            />
-
-                          )
-                        }
+                        if (associationStatus === 'rejected') return null
 
                         // Per-tab sidebars (active candidate)
                         switch (activeTab) {
@@ -2514,9 +2509,10 @@ const stageHasAutomation = useMemo(() => {
                             ) : null
                           case 'job':
                           default:
-                            return renderJobDetails()
+                            return null
                         }
                       })()}
+                      {!oneColumn && (activeTab === 'job' || isClosedApplication) && renderJobDetails('rest')}
                     </div>
                   </div>
                 </div>

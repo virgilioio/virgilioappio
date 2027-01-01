@@ -23,6 +23,7 @@ import {
   DollarSign,
   CalendarCheck,
   Calendar,
+  UserRound,
 } from 'lucide-react'
 import { ProfileSidebar, SidebarBlock, MetaRow, LinkRow } from '../primitives/ProfileSidebar'
 import { WhatsAppIcon } from '@/components/icons/WhatsAppIcon'
@@ -126,6 +127,10 @@ function FilesBlock({
 /* ------------------------------------------------------------------ */
 
 export interface JobOverviewSidebarProps {
+  /** One half of the column, so a status's own cards can sit between them. Both when left out. */
+  part?: 'details' | 'rest'
+  /** Who added the candidate; blank when they applied themselves. */
+  addedBy?: string | null
   candidate: any
   job: any
   appliedAt?: string | null
@@ -155,91 +160,99 @@ export function JobOverviewSidebar(p: JobOverviewSidebarProps) {
     const base = fmtDate(p.appliedAt)
     if (!base || !p.appliedAt) return base
     const days = Math.floor((Date.now() - new Date(p.appliedAt).getTime()) / 86400000)
-    return days >= 1 ? `${base} · ${days}d ago` : base
+    // Recent dates already read "20d ago".
+    return days >= 1 && !/ago$/.test(base) ? `${base} · ${days}d ago` : base
   })()
   return (
     <div className="space-y-4">
       <ProfileSidebar>
-        <SidebarBlock
-          label="Details"
-          action={
-            p.onEdit && (
-              <Button variant="ghost" size="xs" icon={PenLine} onClick={p.onEdit}>
-                Edit
-              </Button>
-            )
-          }
-        >
-          <MetaRow icon={MapPin} label="Location" value={p.location ?? null} />
-          <MetaRow icon={Mail} label="Email" value={p.email ?? p.candidate?.email ?? null} />
-          {(() => {
-            const phone = p.phone ?? p.candidate?.phone ?? null
-            const waUrl = phone ? buildWhatsAppUrl(phone) : null
-            return (
-              <MetaRow
-                icon={Phone}
-                label="Phone"
-                value={phone ? formatE164Display(phone) || phone : null}
-                action={
-                  p.whatsAppEnabled && waUrl ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (p.onWhatsAppClick) p.onWhatsAppClick(phone)
-                        else window.open(waUrl, '_blank')
-                      }}
-                      className="shrink-0 p-1 rounded-md hover:bg-[#F1F0EC] transition-colors text-[#25D366]"
-                      aria-label="Start WhatsApp conversation"
-                      title="Start WhatsApp conversation"
-                    >
-                      <WhatsAppIcon size={14} />
-                    </button>
-                  ) : undefined
-                }
-              />
-            )
-          })()}
-          {p.onContactDetailsFound && p.candidate?.id && (
-            <FindContactDetails
-              candidate={p.candidate}
-              name={p.candidate?.candidate_name || 'this candidate'}
-              onFound={p.onContactDetailsFound}
-            />
-          )}
-          <MetaRow icon={DollarSign} label="Salary expectation" value={comp} />
-          <MetaRow icon={Inbox} label="Source" value={p.source ?? '—'} />
-          <MetaRow icon={Calendar} label="Applied" value={appliedValue} />
-          <MetaRow icon={Clock} label="Notice period" value={p.candidate?.notice_period ?? null} />
-          <MetaRow icon={CalendarCheck} label="Available from" value={fmtDate(p.candidate?.available_from)} />
-        </SidebarBlock>
-        {p.tagsSlot}
-        <SidebarBlock label="Application">
-          <MetaRow icon={Globe} label="Open to" value={p.candidate?.location ?? null} />
-          <MetaRow icon={CheckCircle2} label="Work auth" value={p.candidate?.work_authorization ?? null} />
-        </SidebarBlock>
-        <SidebarBlock label="Job information">
-          <MetaRow icon={Briefcase} label="Position" value={p.job?.title ?? null} />
-          <MetaRow icon={Building2} label="Department" value={p.job?.department ?? null} />
-          <MetaRow
-            icon={MapPin}
-            label="Location"
-            value={(() => {
-              const locations = [
-                ...(p.job?.location ? [p.job.location] : []),
-                ...(Array.isArray(p.job?.additional_locations) ? p.job.additional_locations : []),
-              ].filter(Boolean)
-              return locations.length ? locations.join(' · ') : null
+        {p.part !== 'rest' && (
+          <SidebarBlock
+            label="Details"
+            action={
+              p.onEdit && (
+                <Button variant="ghost" size="xs" icon={PenLine} onClick={p.onEdit}>
+                  Edit
+                </Button>
+              )
+            }
+          >
+            <MetaRow icon={MapPin} label="Location" value={p.location ?? null} />
+            <MetaRow icon={Mail} label="Email" value={p.email ?? p.candidate?.email ?? null} />
+            {(() => {
+              const phone = p.phone ?? p.candidate?.phone ?? null
+              const waUrl = phone ? buildWhatsAppUrl(phone) : null
+              return (
+                <MetaRow
+                  icon={Phone}
+                  label="Phone"
+                  value={phone ? formatE164Display(phone) || phone : null}
+                  action={
+                    p.whatsAppEnabled && waUrl ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (p.onWhatsAppClick) p.onWhatsAppClick(phone)
+                          else window.open(waUrl, '_blank')
+                        }}
+                        className="shrink-0 p-1 rounded-md hover:bg-[#F1F0EC] transition-colors text-[#25D366]"
+                        aria-label="Start WhatsApp conversation"
+                        title="Start WhatsApp conversation"
+                      >
+                        <WhatsAppIcon size={14} />
+                      </button>
+                    ) : undefined
+                  }
+                />
+              )
             })()}
-          />
-          <MetaRow
-            icon={Activity}
-            label="Status"
-            value={p.job?.status ? <Badge tone="purple" size="xs">{p.job.status}</Badge> : null}
-          />
-        </SidebarBlock>
-        <LinksBlock urls={p.urls} />
-        <FilesBlock count={p.filesCount} onUpload={p.onUploadFile} onFilesSelected={p.onFilesSelected}>{p.fileSlots}</FilesBlock>
+            {p.onContactDetailsFound && p.candidate?.id && (
+              <FindContactDetails
+                candidate={p.candidate}
+                name={p.candidate?.candidate_name || 'this candidate'}
+                onFound={p.onContactDetailsFound}
+              />
+            )}
+            <MetaRow icon={DollarSign} label="Salary expectation" value={comp} />
+            <MetaRow icon={Inbox} label="Source" value={p.source ?? '—'} />
+            <MetaRow icon={Calendar} label="Applied" value={appliedValue} />
+            {p.addedBy && <MetaRow icon={UserRound} label="Added by" value={p.addedBy} />}
+            <MetaRow icon={Clock} label="Notice period" value={p.candidate?.notice_period ?? null} />
+            <MetaRow icon={CalendarCheck} label="Available from" value={fmtDate(p.candidate?.available_from)} />
+          </SidebarBlock>
+        )}
+        {p.part !== 'details' && (
+          <>
+            {p.tagsSlot}
+            <SidebarBlock label="Application">
+              <MetaRow icon={Globe} label="Open to" value={p.candidate?.location ?? null} />
+              <MetaRow icon={CheckCircle2} label="Work auth" value={p.candidate?.work_authorization ?? null} />
+            </SidebarBlock>
+            <SidebarBlock label="Job information">
+              <MetaRow icon={Briefcase} label="Position" value={p.job?.title ?? null} />
+              <MetaRow icon={Building2} label="Department" value={p.job?.department ?? null} />
+              <MetaRow
+                icon={MapPin}
+                label="Location"
+                value={(() => {
+                  const locations = [
+                    ...(p.job?.location ? [p.job.location] : []),
+                    ...(Array.isArray(p.job?.additional_locations) ? p.job.additional_locations : []),
+                  ].filter(Boolean)
+                  return locations.length ? locations.join(' · ') : null
+                })()}
+              />
+              <MetaRow
+                icon={Activity}
+                label="Status"
+                value={p.job?.status ? <Badge tone="purple" size="xs">{p.job.status}</Badge> : null}
+              />
+            </SidebarBlock>
+            <LinksBlock urls={p.urls} />
+            <FilesBlock count={p.filesCount} onUpload={p.onUploadFile} onFilesSelected={p.onFilesSelected}>{p.fileSlots}</FilesBlock>
+          </>
+        )}
       </ProfileSidebar>
     </div>
   )
